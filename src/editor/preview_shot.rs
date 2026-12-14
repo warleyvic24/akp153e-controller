@@ -1,6 +1,6 @@
 //! Só em debug: `KEYFORGE_PREVIEW_SHOT=<arquivo.png>` grava a janela do editor num PNG depois de
 //! alguns quadros e fecha o editor. Junto com `KEYFORGE_PREVIEW_UI` e `KEYFORGE_PREVIEW_THEME`
-//! serve à regressão visual (`tools/ui-shots.sh`) sem depender do compositor para capturar a tela
+//! serve para conferir uma mudança visual sem depender do compositor para capturar a tela
 //! (com o monitor desligado ou a sessão travada, o `grim` só vê a tela de bloqueio).
 use eframe::egui;
 use std::sync::atomic::{AtomicBool, Ordering};

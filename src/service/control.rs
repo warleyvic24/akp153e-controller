@@ -144,7 +144,7 @@ fn drain_http_headers(conn: &mut TcpStream) {
     }
 }
 
-/// Responde `GET /health` (JSON; 503 se degradado) e `GET /metrics` (texto do Prometheus).
+/// Responde `GET /health` (JSON; 503 se degradado).
 fn respond_http(mut conn: TcpStream, route: HttpRoute, ports: &Ports) {
     drain_http_headers(&mut conn);
     let (status, kind, body) = match route {
@@ -160,12 +160,6 @@ fn respond_http(mut conn: TcpStream, route: HttpRoute, ports: &Ports) {
             ),
             _ => ("500 Internal Server Error", "text/plain", String::new()),
         },
-        HttpRoute::Metrics => match dispatch(ControlRequest::Metrics, ports) {
-            ControlResponse::Metrics { text } => {
-                ("200 OK", "text/plain; version=0.0.4; charset=utf-8", text)
-            }
-            _ => ("500 Internal Server Error", "text/plain", String::new()),
-        },
         HttpRoute::NotFound => ("404 Not Found", "text/plain", "not found\n".to_string()),
     };
     let _ = write!(
@@ -179,7 +173,6 @@ fn respond_http(mut conn: TcpStream, route: HttpRoute, ports: &Ports) {
 fn dispatch(request: ControlRequest, ports: &Ports) -> ControlResponse {
     let Ports { state, usb, obs } = *ports;
     let cmd = request.name();
-    crate::telemetry::metrics::control_request(cmd);
     let _span = tracing::info_span!("control_command", cmd).entered();
     // `status` chega do editor a cada segundo: só em `trace`, para não encher o log.
     tracing::trace!("pedido de controle");
@@ -235,12 +228,6 @@ fn dispatch(request: ControlRequest, ports: &Ports) -> ControlResponse {
         ControlRequest::Health => {
             let connected = runtime::lock(state).connected;
             ControlResponse::Health(crate::telemetry::health::snapshot(connected))
-        }
-        ControlRequest::Metrics => {
-            let connected = runtime::lock(state).connected;
-            ControlResponse::Metrics {
-                text: crate::telemetry::metrics::render(connected),
-            }
         }
         ControlRequest::Calib { px } => diagnostic(state, usb, px, Diagnostic::Calibration),
         ControlRequest::Pattern { px } => diagnostic(state, usb, px, Diagnostic::Pattern),
@@ -545,7 +532,7 @@ mod tests {
     }
 
     #[test]
-    fn http_get_health_and_metrics_work_on_the_control_port() {
+    fn http_get_health_works_on_the_control_port() {
         let (reply, _) = raw(
             b"GET /health HTTP/1.1\r\nHost: x\r\nAccept: */*\r\n\r\n",
             false,
@@ -559,10 +546,6 @@ mod tests {
         let json: Value = serde_json::from_str(body).unwrap();
         assert!(json["uptime_ms"].is_u64());
         assert_eq!(json["connected"], false);
-
-        let (reply, _) = raw(b"GET /metrics HTTP/1.0\r\n\r\n", true);
-        assert!(reply.starts_with("HTTP/1.1 200 OK"), "{reply}");
-        assert!(reply.contains("text/plain; version=0.0.4"));
 
         let (reply, _) = raw(b"GET /nada HTTP/1.1\r\n\r\n", true);
         assert!(reply.starts_with("HTTP/1.1 404"), "{reply}");

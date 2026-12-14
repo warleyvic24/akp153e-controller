@@ -18,6 +18,8 @@ const HOLD_WATCHDOG: Duration = Duration::from_secs(5);
 const CMD_OFFSET: usize = 6;
 const READ_TIMEOUT_MS: i32 = 50;
 const KEEPALIVE: Duration = Duration::from_secs(10);
+/// Espera antes da segunda tentativa de abrir o aparelho; dobra a cada falha.
+const FIRST_BACKOFF: Duration = Duration::from_millis(500);
 pub const DEFAULT_BRIGHTNESS: u8 = 100;
 pub const MAX_BRIGHTNESS: u8 = 100;
 /// Brilho a usar na próxima (re)inicialização do aparelho; o editor o muda pela config (`reload`).
@@ -191,7 +193,6 @@ fn send_image(
     };
     let _span =
         tracing::debug_span!("usb_send", key = ui_index, hw = key, bytes = jpeg.len()).entered();
-    crate::profile_scope!("usb_send");
     let Some(packets) = image_packets(profile.payload, key, jpeg) else {
         tracing::warn!(
             key = ui_index,
@@ -225,7 +226,6 @@ fn send_side(dev: &HidDevice, profile: Profile, side: &SideFrame) -> Result<bool
         }
         SideFrame::Strips(strips) => {
             let _span = tracing::debug_span!("usb_send_side").entered();
-            crate::profile_scope!("usb_send_side");
             for (key, jpeg) in side_slots(profile.model).into_iter().zip(strips) {
                 let Some(packets) = image_packets(profile.payload, key, jpeg) else {
                     log::warn!("faixa da tela lateral excede 64 KiB");
@@ -330,9 +330,7 @@ fn hid_api(slot: &mut Option<HidApi>) -> Result<&mut HidApi, UsbError> {
 pub fn spawn(tx: Sender<UsbEvent>, rx: Receiver<UsbCmd>) {
     crate::telemetry::spawn_tracked("usb-poller", move || {
         let mut api: Option<HidApi> = None;
-        let mut backoff = Duration::from_millis(500);
-        // Por que a última conexão terminou (`None` antes da primeira): rótulo das reconexões.
-        let mut last_end: Option<&'static str> = None;
+        let mut backoff = FIRST_BACKOFF;
         loop {
             crate::telemetry::health::beat();
             // Se o HidApi não subir (ou o aparelho não estiver), tenta de novo com espera crescente.
@@ -340,9 +338,10 @@ pub fn spawn(tx: Sender<UsbEvent>, rx: Receiver<UsbCmd>) {
             let (dev, profile) = match opened {
                 Ok(d) => d,
                 Err(e) => {
-                    // Aparelho ausente é o estado normal de espera, não erro de USB.
-                    if !matches!(e, UsbError::NotFound) {
-                        crate::telemetry::metrics::usb_error("open");
+                    // Aparelho ausente é o estado normal de espera. Outra falha (ex.: sem permissão)
+                    // vai ao log uma vez, e não a cada nova tentativa.
+                    if !matches!(e, UsbError::NotFound) && backoff == FIRST_BACKOFF {
+                        tracing::warn!(error = %e, "aparelho encontrado, mas não abriu");
                     }
                     tracing::debug!(error = %e, backoff_ms = backoff.as_millis() as u64, "sem dispositivo");
                     let _ = tx.send(UsbEvent::Status(false));
@@ -352,10 +351,7 @@ pub fn spawn(tx: Sender<UsbEvent>, rx: Receiver<UsbCmd>) {
                     continue;
                 }
             };
-            backoff = Duration::from_millis(500);
-            if let Some(reason) = last_end {
-                crate::telemetry::metrics::reconnect(reason);
-            }
+            backoff = FIRST_BACKOFF;
             let span = tracing::info_span!(
                 "usb_connection",
                 model = profile.model.id,
@@ -376,12 +372,9 @@ pub fn spawn(tx: Sender<UsbEvent>, rx: Receiver<UsbCmd>) {
             match run_connection(&mut driver, &tx, &rx) {
                 Ok(()) => {
                     tracing::info!("reconexão pedida");
-                    last_end = Some("requested");
                 }
                 Err(e) => {
-                    crate::telemetry::metrics::usb_error("io");
                     tracing::warn!(error = %e, "conexão perdida");
-                    last_end = Some("lost");
                 }
             }
             let _ = tx.send(UsbEvent::Status(false));
@@ -492,12 +485,10 @@ fn run_connection(
     let mut shown = Shown::default();
     loop {
         crate::telemetry::health::beat();
-        crate::telemetry::profile_frame();
         let mut flush = false;
         let mut queued = 0usize;
         let pending =
             collect_commands(std::iter::from_fn(|| rx.try_recv().ok()).inspect(|_| queued += 1));
-        crate::telemetry::metrics::commands_queued(queued);
         if pending.reconnect {
             return Ok(());
         }
@@ -510,7 +501,7 @@ fn run_connection(
             if let Some(data) = data {
                 let sent = shown.send_key(dev, index, data)?;
                 if sent {
-                    crate::telemetry::metrics::frame_sent("key");
+                    crate::telemetry::health::frame_sent();
                 }
                 flush |= sent;
             }
@@ -518,7 +509,7 @@ fn run_connection(
         if let Some(side) = &pending.side {
             let sent = shown.send_side(dev, side)?;
             if sent {
-                crate::telemetry::metrics::frame_sent("side");
+                crate::telemetry::health::frame_sent();
             }
             flush |= sent;
         }

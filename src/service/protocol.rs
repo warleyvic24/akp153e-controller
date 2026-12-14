@@ -54,8 +54,6 @@ pub(super) enum ControlRequest {
     },
     /// Saúde do serviço: tempo de pé, último erro, threads vivas, último quadro.
     Health,
-    /// Métricas no formato de exposição do Prometheus.
-    Metrics,
     /// Linha de texto do formato antigo. Depois de [`RequestEnvelope::parse`] só sobra se o
     /// texto não for um comando conhecido.
     Text { line: String },
@@ -79,12 +77,10 @@ pub(super) enum ControlResponse {
     Selftest { ok: bool, message: String },
     /// Saúde (os campos de `Health` vão no nível de cima da resposta).
     Health(crate::telemetry::health::Health),
-    /// Métricas no formato de exposição do Prometheus.
-    Metrics { text: String },
 }
 
 impl ControlRequest {
-    /// Nome fixo do pedido (rótulo de métrica e campo do log; nunca o texto do cliente).
+    /// Nome fixo do pedido (campo do log; nunca o texto do cliente).
     pub fn name(&self) -> &'static str {
         match self {
             ControlRequest::Show => "show",
@@ -99,17 +95,15 @@ impl ControlRequest {
             ControlRequest::Calib { .. } => "calib",
             ControlRequest::Pattern { .. } => "pattern",
             ControlRequest::Health => "health",
-            ControlRequest::Metrics => "metrics",
             ControlRequest::Text { .. } => "unknown",
         }
     }
 }
 
-/// Pedido HTTP na mesma porta (`curl http://127.0.0.1:47153/health`), para sondas e o Prometheus.
+/// Pedido HTTP na mesma porta (`curl http://127.0.0.1:47153/health`), para diagnóstico.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum HttpRoute {
     Health,
-    Metrics,
     NotFound,
 }
 
@@ -123,7 +117,6 @@ pub(super) fn http_route(line: &str) -> Option<HttpRoute> {
     let path = target.split('?').next().unwrap_or(target);
     Some(match path {
         "/health" | "/healthz" => HttpRoute::Health,
-        "/metrics" => HttpRoute::Metrics,
         _ => HttpRoute::NotFound,
     })
 }
@@ -216,7 +209,6 @@ fn legacy_to_request(line: &str) -> ControlRequest {
         ("selftest", "") => Some(ControlRequest::Selftest),
         ("status", "") => Some(ControlRequest::Status),
         ("health", "") => Some(ControlRequest::Health),
-        ("metrics", "") => Some(ControlRequest::Metrics),
         ("obs-run", rest) if !rest.is_empty() => {
             let (command, target) = rest.split_once(' ').unwrap_or((rest, ""));
             Some(ControlRequest::ObsRun {
@@ -408,9 +400,6 @@ mod tests {
                 message: String::new(),
             },
             ControlResponse::Health(crate::telemetry::health::snapshot(true)),
-            ControlResponse::Metrics {
-                text: "# HELP x\n".into(),
-            },
         ];
         for v in variants {
             let label = format!("{v:?}");
@@ -437,9 +426,8 @@ mod tests {
     }
 
     #[test]
-    fn health_and_metrics_parse_as_text_and_json() {
+    fn health_parses_as_text_and_json() {
         assert_eq!(parse("health"), ControlRequest::Health);
-        assert_eq!(parse("metrics"), ControlRequest::Metrics);
         assert_eq!(
             parse(r#"{"version":1,"cmd":"health"}"#),
             ControlRequest::Health
@@ -469,8 +457,8 @@ mod tests {
             Some(HttpRoute::Health)
         );
         assert_eq!(
-            http_route("GET /metrics?x=1 HTTP/1.0"),
-            Some(HttpRoute::Metrics)
+            http_route("GET /health?x=1 HTTP/1.0"),
+            Some(HttpRoute::Health)
         );
         assert_eq!(
             http_route("HEAD /healthz HTTP/1.1"),

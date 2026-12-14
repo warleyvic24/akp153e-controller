@@ -25,7 +25,6 @@ pub(super) struct Done {
 /// o arquivo já tem: o aparelho pode ter trocado de página nesse meio-tempo.
 pub(super) fn write(cfg: AppConfig, nav: bool) -> std::io::Result<()> {
     let _span = tracing::info_span!("save", what = "config", nav).entered();
-    crate::profile_scope!("save");
     let mut out = cfg;
     AppConfig::locked(|| {
         if !nav {

@@ -459,8 +459,6 @@ pub(crate) fn current_minute() -> u64 {
 
 impl eframe::App for App {
     fn ui(&mut self, root: &mut egui::Ui, _: &mut eframe::Frame) {
-        crate::telemetry::profile_frame();
-        crate::profile_scope!("editor_ui");
         let ctx = &root.ctx().clone();
         let sh = self.sh.clone();
         let mut guard = runtime::lock(&sh);

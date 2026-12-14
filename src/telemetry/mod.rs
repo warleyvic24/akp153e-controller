@@ -1,10 +1,8 @@
-//! Observabilidade: logs estruturados (`tracing`), métricas Prometheus, saúde (`/health`),
-//! threads com nome e o perfilador opcional (feature `profiling`, puffin).
+//! Observabilidade: logs estruturados (`tracing`), saúde (`/health`) e threads com nome.
 //!
 //! Camada de baixo: não usa editor, serviço nem CLI (só a pasta da config, para achar o log).
 pub mod health;
 mod logging;
-pub mod metrics;
 
 pub use logging::{init, Mode};
 
@@ -38,50 +36,6 @@ where
     });
 }
 
-/// Escopo do perfilador puffin; sem a feature `profiling` não gera código nenhum.
-#[macro_export]
-macro_rules! profile_scope {
-    ($name:expr) => {
-        #[cfg(feature = "profiling")]
-        puffin::profile_scope!($name);
-    };
-}
-
-/// Fecha um quadro do perfilador (laço do USB no serviço, `ui` no editor). Nada sem a feature.
-#[inline]
-pub fn profile_frame() {
-    #[cfg(feature = "profiling")]
-    puffin::GlobalProfiler::lock().new_frame();
-}
-
-/// Com a feature `profiling` e `KEYFORGE_PUFFIN` definido, liga os escopos e abre o servidor do
-/// puffin_viewer (no endereço da variável, ou `127.0.0.1:<porta padrão>` se ela for `1`).
-#[cfg(feature = "profiling")]
-fn start_profiler(default_port: u16) {
-    use std::sync::OnceLock;
-    static SERVER: OnceLock<puffin_http::Server> = OnceLock::new();
-    let Some(var) = std::env::var_os("KEYFORGE_PUFFIN") else {
-        return;
-    };
-    let var = var.to_string_lossy();
-    let addr = if var.contains(':') {
-        var.into_owned()
-    } else {
-        format!("127.0.0.1:{default_port}")
-    };
-    puffin::set_scopes_on(true);
-    match puffin_http::Server::new(&addr) {
-        Ok(server) => {
-            let _ = SERVER.set(server);
-            tracing::info!(%addr, "puffin: servidor do perfilador aberto");
-        }
-        Err(e) => tracing::warn!(%addr, error = %e, "puffin: servidor não abriu"),
-    }
-}
-
-#[cfg(not(feature = "profiling"))]
-fn start_profiler(_default_port: u16) {}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -93,11 +47,5 @@ mod tests {
         })
         .expect("thread");
         assert_eq!(h.join().unwrap().as_deref(), Some("kf-test-name"));
-    }
-
-    #[test]
-    fn profile_scope_compiles_away_without_the_feature() {
-        crate::profile_scope!("teste");
-        profile_frame();
     }
 }

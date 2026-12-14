@@ -20,13 +20,11 @@ pub const LOG_MAX_BYTES: usize = 10 * 1024 * 1024;
 /// Arquivos guardados no total: o atual mais 4 antigos (`.1` a `.4`).
 pub const LOG_FILES: usize = 5;
 const DEFAULT_FILTER: &str = "warn,keyforge=info";
-/// Porta padrão do servidor do puffin (o editor usa a seguinte, para os dois rodarem juntos).
-const PUFFIN_PORT: u16 = 8585;
 
-/// Quem está registrando: muda o formato, o arquivo e se há métricas.
+/// Quem está registrando: muda o formato e o arquivo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
-    /// Serviço: JSON, `keyforge.log`, métricas Prometheus.
+    /// Serviço: JSON em `keyforge.log`.
     Service,
     /// Editor: JSON em `keyforge-editor.log` e `pretty` no terminal.
     Editor,
@@ -111,30 +109,19 @@ pub fn init(mode: Mode, dir: Option<&Path>) {
     if let Err(e) = installed {
         eprintln!("log: assinante não instalado: {e}");
     }
-    if service {
-        super::metrics::install();
-        super::start_profiler(PUFFIN_PORT);
-    } else {
-        super::start_profiler(PUFFIN_PORT + 1);
-    }
     tracing::debug!(?mode, file = has_file, "log iniciado");
 }
 
-/// Conta avisos/erros e guarda o último erro para `/health`.
+/// Guarda o último erro para `/health`.
 struct ErrorLayer;
 
 impl<S: Subscriber> Layer<S> for ErrorLayer {
     fn on_event(&self, event: &Event<'_>, _ctx: Context<'_, S>) {
         let meta = event.metadata();
-        match *meta.level() {
-            Level::ERROR => {
-                super::metrics::log_event("error");
-                let mut msg = MessageVisitor::default();
-                event.record(&mut msg);
-                super::health::record_error(meta.target(), &msg.0);
-            }
-            Level::WARN => super::metrics::log_event("warn"),
-            _ => {}
+        if *meta.level() == Level::ERROR {
+            let mut msg = MessageVisitor::default();
+            event.record(&mut msg);
+            super::health::record_error(meta.target(), &msg.0);
         }
     }
 }

@@ -137,27 +137,19 @@ impl Snapshot {
             px = self.px
         )
         .entered();
-        crate::profile_scope!("render");
         for (index, frame) in &self.frames {
             let index = *index;
-            let started = Instant::now();
-            let (kind, data) = match frame {
-                Frame::Button(b) => (
-                    "key",
-                    encode_frame(&render_live(b, self.px, self.px, &self.live)),
-                ),
-                Frame::Mixer(key) => ("mixer", encode_frame(&render_mixer_key(key, self.px))),
+            let data = match frame {
+                Frame::Button(b) => encode_frame(&render_live(b, self.px, self.px, &self.live)),
+                Frame::Mixer(key) => encode_frame(&render_mixer_key(key, self.px)),
             };
-            crate::telemetry::metrics::render_time(kind, started.elapsed());
             let _ = tx.send(UsbCmd::Frame { index, data });
         }
         if let Some((side, info)) = &self.side {
-            let started = Instant::now();
             let frame = match crate::graphics::side::render(side, info, &self.live) {
                 Some(img) => SideFrame::Strips(crate::graphics::side::strips(&img)),
                 None => SideFrame::Clear,
             };
-            crate::telemetry::metrics::render_time("side", started.elapsed());
             let _ = tx.send(UsbCmd::Side(frame));
         }
     }
@@ -516,11 +508,9 @@ fn show_pressed(state: &SharedState, tx: &Sender<UsbCmd>, index: usize) {
         }
         (shown(&sh, b), sh.icon_px, sh.live.clone())
     };
-    let started = Instant::now();
     let data = encode_frame(&crate::graphics::renderer::pressed(&render_live(
         &button, px, px, &live,
     )));
-    crate::telemetry::metrics::render_time("pressed", started.elapsed());
     let _ = tx.send(UsbCmd::Frame { index, data });
 }
 
