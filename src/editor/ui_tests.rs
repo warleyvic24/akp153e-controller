@@ -105,20 +105,38 @@ fn an_empty_key_shows_the_open_grid_without_none() {
 }
 
 #[test]
-fn the_more_menu_clears_the_key_and_the_two_folds_start_closed() {
+fn the_more_menu_clears_the_key_and_the_extra_folds_start_closed() {
     let mut u = under_test();
     runtime::lock(&u.app.sh).cfg.page_mut().buttons[0].action = ButtonAction::Clock;
     u.app.selected = 0;
     let mut h = harness(u);
     h.run();
-    // Sem ação ao segurar nem dois estados: as seções começam fechadas, dizendo "desligado".
+    // Sem ação ao segurar, clique duplo nem dois estados: as seções começam fechadas, dizendo "desligado".
     h.get_by_label_contains("Ao segurar · desligado");
+    h.get_by_label_contains("Clique duplo · desligado");
     h.get_by_label_contains("Dois estados · desligado");
     h.get_by_label("Mais ações da tecla").click();
     h.run();
     h.get_by_label_contains("Limpar tecla").click();
     h.run();
     assert_eq!(first_key(&h), ButtonAction::None);
+}
+
+#[test]
+fn double_tap_is_turned_on_in_its_own_fold() {
+    let mut u = under_test();
+    runtime::lock(&u.app.sh).cfg.page_mut().buttons[0].action = ButtonAction::Clock;
+    u.app.selected = 0;
+    let mut h = harness(u);
+    h.run();
+    h.get_by_label_contains("Clique duplo · desligado").click();
+    h.run();
+    h.get_by_label("Fazer outra ação no clique duplo").click();
+    h.run();
+    let key = runtime::lock(&h.state().app.sh).cfg.page().buttons[0].clone();
+    assert_eq!(key.double_tap_action, Some(ButtonAction::None));
+    assert_eq!(key.double_tap_window_ms, 300);
+    assert_eq!(key.action, ButtonAction::Clock, "o toque simples continua");
 }
 
 #[test]

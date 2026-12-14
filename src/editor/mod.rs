@@ -422,7 +422,7 @@ fn is_blank(b: &ButtonConfig) -> bool {
     ap.text.is_empty()
         && ap.icon.is_none()
         && ap.icon_path.is_none()
-        && b.action == ButtonAction::None
+        && !b.has_action()
         && ap.background == BLANK_BACKGROUND
 }
 

@@ -11,7 +11,7 @@ use eframe::egui;
 
 const KIND_COLUMNS: usize = 4;
 const KIND_GAP: f32 = 6.0;
-/// Cabe o ícone e um nome em duas linhas ("Pressione/segure").
+/// Cabe o ícone e um nome em duas linhas ("Banco de sons").
 const KIND_TILE_HEIGHT: f32 = 62.0;
 const KIND_ICON: f32 = 18.0;
 const KIND_ICON_TOP: f32 = 19.0;

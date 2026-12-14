@@ -133,22 +133,16 @@ impl ObsState {
 /// Alguma tecla (ou passo de multi-ação) de qualquer perfil usa o OBS? A lateral automática
 /// também conta: ela mostra "Ao vivo" e "Gravando".
 pub fn uses_obs(cfg: &AppConfig) -> bool {
-    fn any_obs(a: &ButtonAction) -> bool {
-        match a {
-            ButtonAction::Obs { .. } => true,
-            ButtonAction::MultiAction { steps } => steps.iter().any(any_obs),
-            _ => false,
-        }
-    }
+    let any_obs = |a: &ButtonAction| {
+        let mut found = false;
+        a.visit(&mut |a| found |= matches!(a, ButtonAction::Obs { .. }));
+        found
+    };
     cfg.profiles
         .iter()
         .flat_map(|p| &p.pages)
         .flat_map(|pg| &pg.buttons)
-        .flat_map(|b| {
-            std::iter::once(&b.action)
-                .chain(b.long_press_action.as_ref())
-                .chain(b.toggled_action.as_ref())
-        })
+        .flat_map(|b| b.actions())
         .any(any_obs)
         || cfg
             .profiles

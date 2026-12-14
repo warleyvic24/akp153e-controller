@@ -10,6 +10,8 @@ const SWATCH_SIZE: f32 = 26.0;
 const SWATCH_RADIUS: f32 = 8.0;
 const SWATCH_GAP: f32 = 8.0;
 const SLIDER_MIN_WIDTH: f32 = 100.0;
+/// Tempo entre os toques de um clique duplo recém-ligado (o toque simples espera esse tempo).
+const DOUBLE_TAP_WINDOW_MS: u64 = 300;
 /// Folga para a borda da caixa do valor.
 const SLIDER_SLACK: f32 = 4.0;
 
@@ -313,6 +315,14 @@ pub fn action_pane(
             }
         },
     );
+    let double = b.double_tap_action.as_ref().map(|a| {
+        super::summary::action_summary(a, cx.targets).unwrap_or_else(|| t("sem ação").into())
+    });
+    let on = double.is_some();
+    let state = double.or_else(|| Some(t("desligado").into()));
+    widgets::fold(ui, "fold-double", "Clique duplo", state, on, pal, |ui| {
+        changed |= double_tap_body(ui, cx, b, rec);
+    });
     let on = b.toggled_appearance.is_some();
     let state = on
         .then(|| t("ligado").to_string())
@@ -320,6 +330,37 @@ pub fn action_pane(
     widgets::fold(ui, "fold-states", "Dois estados", state, on, pal, |ui| {
         changed |= states_body(ui, cx, b, rec);
     });
+    changed
+}
+
+/// Clique duplo: a ação e a janela entre os dois toques.
+fn double_tap_body(
+    ui: &mut egui::Ui,
+    cx: &PaneCtx,
+    b: &mut ButtonConfig,
+    rec: &mut Option<&'static str>,
+) -> bool {
+    let mut changed = false;
+    let mut has_double = b.double_tap_action.is_some();
+    if widgets::checkbox(ui, &mut has_double, t("Fazer outra ação no clique duplo")).changed() {
+        b.double_tap_action = has_double.then_some(ButtonAction::None);
+        b.double_tap_window_ms = DOUBLE_TAP_WINDOW_MS;
+        changed = true;
+    }
+    let Some(a) = b.double_tap_action.as_mut() else {
+        return changed;
+    };
+    changed |= action_editor(ui, cx, "dact", a, rec);
+    let label = widgets::section(ui, "Tempo entre os toques", cx.pal);
+    fill_slider_width(ui, "1000 ms");
+    let mut window = b.double_tap_window_ms as f32;
+    changed |= widgets::slider(ui, &mut window, 150.0..=1000.0, " ms")
+        .labelled_by(label)
+        .changed();
+    b.double_tap_window_ms = window as u64;
+    let hint =
+        "O toque simples desta tecla espera esse tempo antes de agir, para saber se vem o segundo.";
+    ui.label(widgets::hint(t(hint), cx.pal));
     changed
 }
 

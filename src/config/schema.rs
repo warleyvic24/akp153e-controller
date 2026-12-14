@@ -406,14 +406,10 @@ fn reset_targets(b: &mut ButtonConfig, hit: impl Fn(&ButtonAction) -> bool) {
     if b.toggled_action.as_ref().is_some_and(&hit) {
         b.toggled_action = None;
     }
-    for a in [
-        Some(&mut b.action),
-        b.long_press_action.as_mut(),
-        b.toggled_action.as_mut(),
-    ]
-    .into_iter()
-    .flatten()
-    {
+    if b.double_tap_action.as_ref().is_some_and(&hit) {
+        b.double_tap_action = None;
+    }
+    for a in b.actions_mut() {
         if let ButtonAction::MultiAction { steps } = a {
             steps.retain(|s| !hit(s));
         }
@@ -602,12 +598,11 @@ impl AppConfig {
                 pg.cols = pg.cols.clamp(1, MAX_GRID_SIDE);
                 pg.buttons
                     .resize_with(pg.rows * pg.cols, ButtonConfig::blank);
-                for b in pg
-                    .buttons
-                    .iter_mut()
-                    .filter(|b| b.appearance.background == LEGACY_BLANK_BACKGROUND)
-                {
-                    b.appearance.background = BLANK_BACKGROUND;
+                for b in &mut pg.buttons {
+                    if b.appearance.background == LEGACY_BLANK_BACKGROUND {
+                        b.appearance.background = BLANK_BACKGROUND;
+                    }
+                    b.adopt_gestures();
                 }
             }
             assign_ids(p.pages.iter_mut().map(|pg| &mut pg.id));
@@ -791,3 +786,4 @@ mod action;
 mod migrate;
 #[cfg(test)]
 mod tests;
+mod walk;

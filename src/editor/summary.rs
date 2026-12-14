@@ -6,7 +6,9 @@ use crate::strings::{t, tf};
 /// Uma linha para o usuário; `None` quando a tecla não tem ação.
 pub(crate) fn action_summary(a: &ButtonAction, targets: &Targets) -> Option<String> {
     let text = match a {
-        ButtonAction::None => return None,
+        ButtonAction::None | ButtonAction::PressHold { .. } | ButtonAction::DoubleTap { .. } => {
+            return None
+        }
         ButtonAction::Hotkey { keys } if keys.is_empty() => t("Atalho vazio").to_string(),
         ButtonAction::Hotkey { keys } => tf("Atalho: {}", &[&chord(keys)]),
         ButtonAction::LaunchApp { path, .. } => match program_name(path) {
@@ -62,10 +64,6 @@ pub(crate) fn action_summary(a: &ButtonAction, targets: &Targets) -> Option<Stri
             "OBS: {} · {}",
             &[&t(super::obs_ui::command_label(*command)), target],
         ),
-        ButtonAction::PressHold { .. } => t("Press/hold: ação diferente ao segurar").to_string(),
-        ButtonAction::DoubleTap { .. } => {
-            t("Clique duplo: ação em dois toques rápidos").to_string()
-        }
         ButtonAction::SoundBank { name, .. } => tf("Banco: {}", &[name]),
         ButtonAction::PlaySoundBank { bank, index, .. } => {
             tf("Banco {}: som {}", &[bank, &index.to_string()])

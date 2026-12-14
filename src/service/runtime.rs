@@ -9,6 +9,7 @@ use crate::graphics::side::SideInfo;
 use crate::mixer::{MixerKey, MixerView};
 use crate::platform::live::Live;
 use crate::service::mixer_runtime::{self, StepHold};
+use crate::service::taps::{Tap, Taps};
 use crate::usb::{SideFrame, UsbCmd, UsbEvent};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -438,6 +439,22 @@ fn press(
     mixer_home
 }
 
+/// Faz a ação de uma tecla solta e a desenha de volta ao normal (o da página nova, se ela mudou).
+fn act(
+    state: &SharedState,
+    tx: &Sender<UsbCmd>,
+    exec: &Executor,
+    index: usize,
+    held: Duration,
+    is_double_tap: bool,
+) {
+    let opener = press(state, tx, exec, index, held, is_double_tap);
+    redraw_key(state, tx, index);
+    if let Some(opener) = opener {
+        mixer_runtime::open(state, tx, opener);
+    }
+}
+
 /// O botão como deve aparecer agora: teclas do OBS refletem o estado do OBS (gravando, cena...).
 fn shown(sh: &Shared, b: &ButtonConfig) -> ButtonConfig {
     crate::obs::shown(b, &sh.obs)
@@ -503,7 +520,7 @@ fn show_pressed(state: &SharedState, tx: &Sender<UsbCmd>, index: usize) {
             return;
         };
         // Tecla vazia não reage: não há o que afundar.
-        if b.action == ButtonAction::None {
+        if !b.has_action() {
             return;
         }
         (shown(&sh, b), sh.icon_px, sh.live.clone())
@@ -594,8 +611,7 @@ pub fn spawn_status_poll(state: SharedState) {
 pub fn spawn(state: SharedState, tx: Sender<UsbCmd>, rx: Receiver<UsbEvent>, exec: Executor) {
     crate::telemetry::spawn_tracked("usb-events", move || {
         let mut down: [Option<Instant>; MAX_KEYS] = [None; MAX_KEYS];
-        // Último instante de soltura de cada tecla, para detecção de clique duplo.
-        let mut last_release: [Option<Instant>; MAX_KEYS] = [None; MAX_KEYS];
+        let mut taps = Taps::default();
         let mut hold: Option<StepHold> = None;
         let mut next_refresh = Instant::now() + mixer_runtime::REFRESH;
         let mut was_open = false;
@@ -605,7 +621,7 @@ pub fn spawn(state: SharedState, tx: Sender<UsbCmd>, rx: Receiver<UsbEvent>, exe
                 // Uma tecla apertada num modo e solta no outro não vale: agiria na tela errada.
                 was_open = mixer_open;
                 down = [None; MAX_KEYS];
-                last_release = [None; MAX_KEYS];
+                taps.clear();
                 hold = None;
             }
             let sleep_due = {
@@ -627,10 +643,7 @@ pub fn spawn(state: SharedState, tx: Sender<UsbCmd>, rx: Receiver<UsbEvent>, exe
                 // Com relógio na página, acorda na virada do minuto para redesenhá-lo; com
                 // descanso ligado, na hora de apagar a tela.
                 let clock = has_clock(&state).then(|| Instant::now() + until_next_minute());
-                let wake = match (clock, sleep_due) {
-                    (Some(a), Some(b)) => Some(a.min(b)),
-                    (a, b) => a.or(b),
-                };
+                let wake = [clock, sleep_due, taps.due()].into_iter().flatten().min();
                 match wake {
                     Some(at) => match rx.recv_timeout(at.saturating_duration_since(Instant::now()))
                     {
@@ -665,6 +678,16 @@ pub fn spawn(state: SharedState, tx: Sender<UsbCmd>, rx: Receiver<UsbEvent>, exe
                 if let Some(h) = hold.as_mut() {
                     mixer_runtime::repeat_if_due(&state, &tx, h, now);
                 }
+            }
+            let pressed = match &event {
+                Some(UsbEvent::Key {
+                    index,
+                    pressed: true,
+                }) => Some(*index),
+                _ => None,
+            };
+            if let Some(tap) = taps.take_ready(&state, Instant::now(), pressed) {
+                act(&state, &tx, &exec, tap.index, tap.held, false);
             }
             let Some(event) = event else { continue };
             match event {
@@ -727,25 +750,11 @@ pub fn spawn(state: SharedState, tx: Sender<UsbCmd>, rx: Receiver<UsbEvent>, exe
                         down[index] = Some(Instant::now());
                         show_pressed(&state, &tx, index);
                     } else if let Some(since) = down[index].take() {
-                        let now = Instant::now();
-                        // Clique duplo: soltura dentro da janela após a soltura anterior da mesma tecla.
-                        let is_double_tap = {
-                            let sh = lock(&state);
-                            let b = sh.cfg.page().buttons.get(index);
-                            last_release[index].is_some_and(|t| {
-                                now.duration_since(t)
-                                    <= Duration::from_millis(
-                                        b.map_or(500, |b| b.double_tap_window_ms),
-                                    )
-                            })
-                        };
-                        last_release[index] = Some(now);
-                        let opener =
-                            press(&state, &tx, &exec, index, since.elapsed(), is_double_tap);
-                        // Solta: a tecla volta ao desenho normal (o da página nova, se ela mudou).
-                        redraw_key(&state, &tx, index);
-                        if let Some(opener) = opener {
-                            mixer_runtime::open(&state, &tx, opener);
+                        let held = since.elapsed();
+                        match taps.released(&state, index, held, Instant::now()) {
+                            Tap::Now(double) => act(&state, &tx, &exec, index, held, double),
+                            // Espera o segundo toque, mas a tecla já volta a subir.
+                            Tap::Wait => redraw_key(&state, &tx, index),
                         }
                     }
                 }

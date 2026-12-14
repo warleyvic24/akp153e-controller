@@ -225,15 +225,11 @@ pub fn action_editor(
             ui.label(widgets::hint(t(CLOCK_HINT), cx.pal));
             false
         }
-        ButtonAction::PressHold {
-            tap,
-            hold,
-            threshold_ms,
-        } => press_hold_editor(ui, cx, tap, hold, threshold_ms),
-        ButtonAction::DoubleTap { action, window_ms } => {
-            double_tap_editor(ui, cx, action, window_ms)
-        }
-        ButtonAction::None | ButtonAction::NextPage | ButtonAction::PreviousPage => false,
+        ButtonAction::None
+        | ButtonAction::NextPage
+        | ButtonAction::PreviousPage
+        | ButtonAction::PressHold { .. }
+        | ButtonAction::DoubleTap { .. } => false,
     };
     changed
 }
@@ -246,54 +242,6 @@ const COMMAND_HINT: &str =
 #[cfg(not(windows))]
 const COMMAND_HINT: &str =
     "Roda no sh (ex.: playerctl play-pause, notify-send oi). A saída não aparece.";
-
-/// Uma ação aninhada (o toque ou o segurar de `PressHold`, a ação de `DoubleTap`) num bloco
-/// recolhível com o editor de passo.
-fn nested_action(
-    ui: &mut egui::Ui,
-    cx: &PaneCtx,
-    id: &'static str,
-    title: &str,
-    action: &mut ButtonAction,
-) -> bool {
-    let mut changed = false;
-    ui.push_id(id, |ui| {
-        widgets::fold(ui, id, title, None, false, cx.pal, |ui| {
-            changed = step_editor(ui, cx, action);
-        });
-    });
-    changed
-}
-
-/// `PressHold`: tocar faz uma ação, segurar além do limiar faz outra.
-fn press_hold_editor(
-    ui: &mut egui::Ui,
-    cx: &PaneCtx,
-    tap: &mut ButtonAction,
-    hold: &mut ButtonAction,
-    threshold_ms: &mut u64,
-) -> bool {
-    widgets::section(ui, "Pressione / segure", cx.pal);
-    let mut changed = nested_action(ui, cx, "presshold-tap", "Ao tocar (tap)", tap);
-    changed |= nested_action(ui, cx, "presshold-hold", "Ao segurar (hold)", hold);
-    widgets::section(ui, "Limiar de segurar (ms)", cx.pal);
-    changed |= widgets::numeric_field(ui, threshold_ms, "Limiar de segurar (ms)", cx.pal, 80.0);
-    changed
-}
-
-/// `DoubleTap`: dois toques dentro da janela fazem a ação.
-fn double_tap_editor(
-    ui: &mut egui::Ui,
-    cx: &PaneCtx,
-    action: &mut ButtonAction,
-    window_ms: &mut u64,
-) -> bool {
-    widgets::section(ui, "Clique duplo", cx.pal);
-    let mut changed = nested_action(ui, cx, "doubletap", "Ação do clique duplo", action);
-    widgets::section(ui, "Janela máxima (ms)", cx.pal);
-    changed |= widgets::numeric_field(ui, window_ms, "Janela máxima (ms)", cx.pal, 80.0);
-    changed
-}
 
 fn command_editor(ui: &mut egui::Ui, cx: &PaneCtx, command: &mut String) -> bool {
     let label = widgets::section(ui, "Linha de comando", cx.pal);
@@ -380,14 +328,6 @@ fn step_editor(ui: &mut egui::Ui, cx: &PaneCtx, step: &mut ButtonAction) -> bool
             volume,
         } => sound_ui::bank_sound_editor(ui, cx, bank, index, volume),
         ButtonAction::StopAllSounds => sound_ui::stop_sounds_hint(ui, cx),
-        ButtonAction::PressHold {
-            tap,
-            hold,
-            threshold_ms,
-        } => press_hold_editor(ui, cx, tap, hold, threshold_ms),
-        ButtonAction::DoubleTap { action, window_ms } => {
-            double_tap_editor(ui, cx, action, window_ms)
-        }
         _ => false,
     }
 }

@@ -163,30 +163,6 @@ pub fn text_area(ui: &mut Ui, text: &mut String, hint: &str, pal: &Palette, rows
     resp
 }
 
-/// Campo numérico (u64): edição como string, validação, devolve `true` se mudou.
-pub fn numeric_field(ui: &mut Ui, value: &mut u64, hint: &str, pal: &Palette, width: f32) -> bool {
-    let mut s = value.to_string();
-    let resp = ui.add(
-        egui::TextEdit::singleline(&mut s)
-            .hint_text(crate::strings::t(hint))
-            .text_color(pal.fg)
-            .margin(egui::Margin::symmetric(space::SM as i8, space::XS as i8))
-            .desired_width(width),
-    );
-    field_focus(ui, &resp, pal);
-    // Sem rótulo ao lado ligado a ele, a dica é o único nome que o leitor de tela teria.
-    if !hint.is_empty() {
-        name(&resp, hint);
-    }
-    if resp.changed() {
-        if let Ok(v) = s.parse::<u64>() {
-            *value = v;
-            return true;
-        }
-    }
-    false
-}
-
 /// Slider padrão: faixa do mínimo ao máximo, sufixo opcional.
 pub fn slider(
     ui: &mut Ui,

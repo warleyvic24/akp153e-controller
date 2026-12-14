@@ -107,6 +107,7 @@ pub enum ButtonAction {
         #[serde(default)]
         target: String,
     },
+    /// Só para ler configs antigas: `sanitized` passa para os campos da tecla (`walk.rs`).
     /// Pressionar/soltar rápido executa `tap`; segurar além do limiar executa `hold`.
     PressHold {
         tap: Box<ButtonAction>,
@@ -114,7 +115,7 @@ pub enum ButtonAction {
         #[serde(default = "default_hold_threshold_ms")]
         threshold_ms: u64,
     },
-    /// Dois toques rápidos dentro da janela executam `action`.
+    /// Só para ler configs antigas, como `PressHold`. Dois toques rápidos dentro da janela executam `action`.
     DoubleTap {
         action: Box<ButtonAction>,
         #[serde(default = "default_double_tap_window_ms")]
@@ -173,15 +174,9 @@ fn get() -> String {
 impl ButtonAction {
     /// A ação (ou um passo/gesto dentro dela) toca um som de banco, e precisa de `sound_banks`.
     pub fn plays_sound_bank(&self) -> bool {
-        match self {
-            ButtonAction::PlaySoundBank { .. } => true,
-            ButtonAction::MultiAction { steps } => steps.iter().any(Self::plays_sound_bank),
-            ButtonAction::PressHold { tap, hold, .. } => {
-                tap.plays_sound_bank() || hold.plays_sound_bank()
-            }
-            ButtonAction::DoubleTap { action, .. } => action.plays_sound_bank(),
-            _ => false,
-        }
+        let mut found = false;
+        self.visit(&mut |a| found |= matches!(a, ButtonAction::PlaySoundBank { .. }));
+        found
     }
 }
 

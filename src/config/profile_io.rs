@@ -112,13 +112,12 @@ pub fn import(
         .iter_mut()
         .flat_map(|pg| pg.buttons.iter_mut())
     {
-        for a in std::iter::once(&mut b.action)
-            .chain(b.long_press_action.as_mut())
-            .chain(b.toggled_action.as_mut())
-        {
-            if matches!(a, ButtonAction::SwitchProfile { .. }) {
-                *a = ButtonAction::None;
-            }
+        for a in b.actions_mut() {
+            a.visit_mut(&mut |a| {
+                if matches!(a, ButtonAction::SwitchProfile { .. }) {
+                    *a = ButtonAction::None;
+                }
+            });
         }
     }
     profile.id = cfg.profiles.iter().map(|p| p.id).max().unwrap_or(0) + 1;

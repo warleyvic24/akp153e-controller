@@ -30,8 +30,6 @@ pub(super) enum ActionKind {
     Obs,
     Sound,
     Delay,
-    PressHold,
-    DoubleTap,
     SoundBank,
     PlaySoundBank,
     StopAllSounds,
@@ -39,7 +37,7 @@ pub(super) enum ActionKind {
 
 impl ActionKind {
     /// Na grade de tipos, nesta ordem (a "Pausa" só existe dentro de uma multi-ação).
-    pub const PICKER: [Self; 24] = [
+    pub const PICKER: [Self; 22] = [
         Self::None,
         Self::Hotkey,
         Self::LaunchApp,
@@ -59,8 +57,6 @@ impl ActionKind {
         Self::Obs,
         Self::Sound,
         Self::Webhook,
-        Self::PressHold,
-        Self::DoubleTap,
         Self::SoundBank,
         Self::PlaySoundBank,
         Self::StopAllSounds,
@@ -83,7 +79,10 @@ impl ActionKind {
 
     pub fn of(a: &ButtonAction) -> Self {
         match a {
-            ButtonAction::None => Self::None,
+            // Gestos como ação só existem em configs antigas; `sanitized` os tira antes de chegar aqui.
+            ButtonAction::None
+            | ButtonAction::PressHold { .. }
+            | ButtonAction::DoubleTap { .. } => Self::None,
             ButtonAction::Hotkey { .. } => Self::Hotkey,
             ButtonAction::LaunchApp { .. } => Self::LaunchApp,
             ButtonAction::OpenUrl { .. } => Self::OpenUrl,
@@ -103,8 +102,6 @@ impl ActionKind {
             ButtonAction::Monitor { .. } => Self::Monitor,
             ButtonAction::Obs { .. } => Self::Obs,
             ButtonAction::PlaySound { .. } => Self::Sound,
-            ButtonAction::PressHold { .. } => Self::PressHold,
-            ButtonAction::DoubleTap { .. } => Self::DoubleTap,
             ButtonAction::SoundBank { .. } => Self::SoundBank,
             ButtonAction::PlaySoundBank { .. } => Self::PlaySoundBank,
             ButtonAction::StopAllSounds => Self::StopAllSounds,
@@ -134,8 +131,6 @@ impl ActionKind {
             Self::Obs => "OBS",
             Self::Sound => "Som",
             Self::Delay => "Pausa",
-            Self::PressHold => "Pressione/segure",
-            Self::DoubleTap => "Clique duplo",
             Self::SoundBank => "Banco de sons",
             Self::PlaySoundBank => "Som do banco",
             Self::StopAllSounds => "Parar todos",
@@ -163,8 +158,6 @@ impl ActionKind {
             Self::Obs => "lucide:clapperboard",
             Self::Sound => "lucide:audio-lines",
             Self::Delay => "lucide:hourglass",
-            Self::PressHold => "lucide:clock",
-            Self::DoubleTap => "lucide:git-pull-request",
             Self::SoundBank => "lucide:database",
             Self::PlaySoundBank => "lucide:circle-play",
             Self::StopAllSounds => "lucide:circle-stop",
@@ -219,15 +212,6 @@ impl ActionKind {
             Self::Obs => ButtonAction::Obs {
                 command: ObsCommand::Record,
                 target: String::new(),
-            },
-            Self::PressHold => ButtonAction::PressHold {
-                tap: Box::new(ButtonAction::None),
-                hold: Box::new(ButtonAction::None),
-                threshold_ms: 500,
-            },
-            Self::DoubleTap => ButtonAction::DoubleTap {
-                action: Box::new(ButtonAction::None),
-                window_ms: 300,
             },
             Self::SoundBank => ButtonAction::SoundBank {
                 name: String::new(),

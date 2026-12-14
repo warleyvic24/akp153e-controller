@@ -12,11 +12,16 @@ pub(crate) fn button_problem(b: &ButtonConfig, targets: &Targets) -> Option<&'st
     if let Some(problem) = action_problem(&b.action, targets) {
         return Some(problem);
     }
-    match &b.long_press_action {
+    let long = match &b.long_press_action {
         Some(ButtonAction::None) => Some("Escolha a ação ao segurar, ou desative-a"),
         Some(long) => action_problem(long, targets),
         None => None,
-    }
+    };
+    long.or_else(|| match &b.double_tap_action {
+        Some(ButtonAction::None) => Some("Escolha a ação do clique duplo, ou desative-a"),
+        Some(double) => action_problem(double, targets),
+        None => None,
+    })
 }
 
 /// Problema de uma ação. "Nenhuma" não é problema: a tecla só não faz nada.

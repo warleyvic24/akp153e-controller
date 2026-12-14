@@ -4,7 +4,7 @@
 //! Este módulo só monta as threads (`run`) e cuida do reinício após pânico; cada parte vive no
 //! seu arquivo: estado e teclas em `runtime.rs`, porta de controle em `control.rs` (formato em
 //! `protocol.rs`), OBS em `obs_runtime.rs`, mixer em `mixer_runtime.rs`, perfil automático em
-//! `auto_profile.rs`, descanso da tela em `sleep.rs` e autoteste em `selftest.rs`.
+//! `auto_profile.rs`, descanso da tela em `sleep.rs`, clique duplo em `taps.rs` e autoteste em `selftest.rs`.
 mod auto_profile;
 mod control;
 pub(crate) mod mixer_runtime;
@@ -13,6 +13,7 @@ mod protocol;
 pub(crate) mod runtime;
 mod selftest;
 mod sleep;
+mod taps;
 
 use crate::config::schema::AppConfig;
 use crate::engine::actions::Executor;

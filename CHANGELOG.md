@@ -11,11 +11,15 @@ e este projeto adota [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 - Linux (Wayland): atalhos com Shift e letra, número ou símbolo chegavam sem os modificadores
   (Ctrl+Shift+M virava um "m")
 - Linux: apps do XWayland podiam receber a mesma tecla duas vezes
+- "Pressione/segure" e "Clique duplo" não faziam nada ao apertar a tecla: as teclas que os usavam
+  agora têm a ação em "Ao segurar" e em "Clique duplo"
+- Importar um perfil desliga as trocas de perfil também dentro de multi-ações
 - A aba Aparência passava da borda do painel, e nomes longos da grade de ações se sobrepunham
 
 ### Adicionado
 - Atalhos com Home, End, PageUp, PageDown, Insert, F13 a F24 e símbolos, também no gravador
 - Opção "Com a tecla Super" nos atalhos
+- Clique duplo em qualquer tecla, ao lado de "Ao segurar"; o toque simples dessa tecla espera a janela
 
 ### Removido
 - Métricas Prometheus (`/metrics`) e o perfilador `puffin`; o log e o `/health` continuam
