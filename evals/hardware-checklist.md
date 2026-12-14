@@ -54,8 +54,6 @@ no computador, com outro cabo de dados.
 
 ## Pendências de código
 
-- Ao importar um perfil, mostrar os comandos e webhooks que ele traz e pedir confirmação.
-- Exportar um perfil sem as URLs e os corpos de webhook.
 - Senha do OBS no chaveiro do sistema, em vez de texto puro na config.
 - Porta de controle no Windows: conferir o dono do outro processo, como no Linux.
 - Conferir o editor com leitor de tela (Orca e NVDA).

@@ -142,6 +142,15 @@ pub fn scroll_area<R>(_ui: &mut Ui, _pal: &Palette, add: impl FnOnce(&mut Ui) ->
         .inner
 }
 
+/// Lista que cresce com o conteúdo até `max_height` e daí em diante rola (para janelas modais).
+pub fn scroll_list<R>(ui: &mut Ui, max_height: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    egui::ScrollArea::vertical()
+        .max_height(max_height)
+        .auto_shrink([false, true])
+        .show(ui, add)
+        .inner
+}
+
 /// Filete entre grupos de um painel (conteúdo / cor / ícone...): separa blocos sem caixas
 /// aninhadas, que no preto puro pesam mais do que organizam.
 pub fn divider(ui: &mut Ui, pal: &Palette) {

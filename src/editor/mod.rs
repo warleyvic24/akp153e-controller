@@ -9,6 +9,7 @@ mod device_view;
 mod favicon;
 mod history;
 mod icon_picker;
+mod import_ui;
 mod inspector;
 mod key_tex;
 mod kind_picker;
@@ -96,6 +97,8 @@ pub(crate) struct App {
     library_open: bool,
     /// Apps que estiveram em foco (do serviço), sugeridos na troca automática de perfil.
     recent_apps: profile_ui::RecentApps,
+    /// Perfil de fora à espera de confirmação.
+    import_review: Option<import_ui::Review>,
     /// Estado do OBS (do serviço), para as teclas do OBS aparecerem como no aparelho.
     obs_live: obs_ui::ObsLive,
     /// Janela da tela lateral aberta.
@@ -144,6 +147,7 @@ impl App {
             rename: None,
             library_open: false,
             recent_apps: profile_ui::RecentApps::default(),
+            import_review: None,
             obs_live: obs_ui::ObsLive::default(),
             side_open: false,
             side_tex: side_ui::SideTexture::default(),
@@ -155,7 +159,7 @@ impl App {
         .with_preview_state()
     }
 
-    /// Só em debug: `KEYFORGE_PREVIEW_UI=key=5,tab=1,settings,picker,library` abre o editor já
+    /// Só em debug: `KEYFORGE_PREVIEW_UI=key=5,tab=1,settings,picker,library,import=arquivo` abre o editor já
     /// numa tela, para conferir (e fotografar) cada uma sem clicar. O release ignora.
     fn with_preview_state(mut self) -> Self {
         if !cfg!(debug_assertions) {
@@ -170,6 +174,10 @@ impl App {
             match item.split_once('=') {
                 Some(("key", n)) => {
                     self.selected = n.parse::<usize>().unwrap_or(1).saturating_sub(1)
+                }
+                Some(("import", file)) => {
+                    let sh = self.sh.clone();
+                    self.import_profile(&mut runtime::lock(&sh), std::path::Path::new(file));
                 }
                 Some(("tab", n)) => self.tab = n.parse().unwrap_or(0),
                 _ if item == "settings" => self.settings_open = true,
@@ -500,6 +508,7 @@ impl eframe::App for App {
         self.app_picker(ctx, g);
         self.settings_window(ctx, g, &pal);
         self.side_window(ctx, g, &pal);
+        self.import_window(ctx, g);
         want_undo |= self.toasts.show(ctx, &pal, g.cfg.ui.reduce_motion);
         // Depois de todas as janelas: o anel fica por cima de modais e menus também.
         widgets::focus_ring(ctx);

@@ -1,7 +1,8 @@
 //! Opções do perfil no menu "Perfil e página": troca automática pelo app em foco e exportar/importar.
 use super::{tokens, widgets, App};
 use crate::config::profile_io;
-use crate::config::schema::AppConfig;
+use crate::config::profile_review::{has_webhooks, without_webhooks};
+use crate::config::schema::Profile;
 use crate::editor::theme::Palette;
 use crate::platform::shell;
 use crate::service::runtime;
@@ -133,17 +134,22 @@ impl App {
         );
         if export.clicked() {
             ui.close();
-            let profile = &g.cfg.profiles[prof];
-            let file = rfd::FileDialog::new()
-                .set_file_name(format!("{}.{}", profile.name, profile_io::EXTENSION))
-                .add_filter(t("Perfil do Keyforge"), &["json"])
-                .save_file();
-            if let Some(path) = file {
-                let msg = match std::fs::write(&path, profile_io::export(profile)) {
-                    Ok(()) => tf("Perfil exportado: {}", &[&path.display()]),
-                    Err(e) => tf("Não foi possível exportar: {}", &[&e]),
-                };
-                self.toasts.push(msg, None);
+            self.export_profile(&g.cfg.profiles[prof]);
+        }
+        if has_webhooks(&g.cfg.profiles[prof]) {
+            let clean = widgets::menu_entry(
+                ui,
+                Some("lucide:webhook-off"),
+                "Exportar sem webhooks…",
+                "",
+                true,
+                false,
+                pal,
+            )
+            .on_hover_text(t("Para compartilhar: os endereços e corpos dos webhooks, que costumam ter senhas, ficam de fora."));
+            if clean.clicked() {
+                ui.close();
+                self.export_profile(&without_webhooks(&g.cfg.profiles[prof]));
             }
         }
         let import = widgets::menu_entry(
@@ -166,33 +172,17 @@ impl App {
         }
     }
 
-    fn import_profile(&mut self, g: &mut runtime::Shared, path: &std::path::Path) {
-        let too_big = std::fs::metadata(path).is_ok_and(|m| m.len() > profile_io::MAX_FILE_BYTES);
-        let text = match std::fs::read_to_string(path) {
-            Ok(_) if too_big => Err(t("arquivo grande demais").to_string()),
-            Ok(text) => Ok(text),
-            Err(e) => Err(e.to_string()),
-        };
-        let icons = crate::platform::icon_dir();
-        let result = text.and_then(|text| {
-            let icons = icons.ok_or_else(|| t("sem pasta de configuração").to_string())?;
-            let mut cfg: AppConfig = g.cfg.clone();
-            let index = profile_io::import(&mut cfg, &text, &icons).map_err(|e| e.to_string())?;
-            Ok((cfg, index))
-        });
-        match result {
-            Ok((cfg, index)) => {
-                g.cfg = cfg;
-                g.cfg.active_profile = index;
-                self.selected = 0;
-                self.touch_nav();
-                let name = g.cfg.profiles[index].name.clone();
-                self.toasts
-                    .push(tf("Perfil “{}” importado", &[&name]), Some("Desfazer"));
-            }
-            Err(e) => self
-                .toasts
-                .push(tf("Não foi possível importar: {}", &[&e]), None),
+    fn export_profile(&mut self, profile: &Profile) {
+        let file = rfd::FileDialog::new()
+            .set_file_name(format!("{}.{}", profile.name, profile_io::EXTENSION))
+            .add_filter(t("Perfil do Keyforge"), &["json"])
+            .save_file();
+        if let Some(path) = file {
+            let msg = match std::fs::write(&path, profile_io::export(profile)) {
+                Ok(()) => tf("Perfil exportado: {}", &[&path.display()]),
+                Err(e) => tf("Não foi possível exportar: {}", &[&e]),
+            };
+            self.toasts.push(msg, None);
         }
     }
 }

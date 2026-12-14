@@ -20,6 +20,9 @@ e este projeto adota [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 - Atalhos com Home, End, PageUp, PageDown, Insert, F13 a F24 e símbolos, também no gravador
 - Opção "Com a tecla Super" nos atalhos
 - Omarchy: 20 ações prontas na biblioteca (áreas de trabalho, menu, terminal, tema, luz noturna, gravar tela...)
+- Ao importar um perfil, o editor mostra os comandos, programas, webhooks, sites e textos que ele traz e pede
+  confirmação
+- "Exportar sem webhooks", para compartilhar um perfil sem os endereços e corpos
 - Clique duplo em qualquer tecla, ao lado de "Ao segurar"; o toque simples dessa tecla espera a janela
 
 ### Removido
@@ -33,7 +36,7 @@ e este projeto adota [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 - O pacote Arch usa a versão do `Cargo.toml`
 
 ### Correção deste registro
-- A 0.1.1 anunciava aviso ao importar perfil, exportação sem segredos e porta de controle por socket Unix ou
+- A 0.1.1 anunciava aviso ao importar perfil, exportação sem segredos (os dois só chegam na próxima versão) e porta de controle por socket Unix ou
   named pipe. Nada disso foi implementado; o que vale está no `SECURITY.md`
 
 ## [0.1.1] — 2026-11-02

@@ -52,6 +52,7 @@ fn harness(under: Under) -> Harness<'static, Under> {
                 u.app.library(ui, g, &pal, accent);
                 u.app.inspector(ui, g, &pal, accent, panels.inspector_width);
                 u.app.stage(ui, g, &pal, accent);
+                u.app.import_window(ui.ctx(), g);
             },
             under,
         )
@@ -279,4 +280,34 @@ fn a_long_summary_in_a_fold_title_stays_inside_the_inspector() {
     assert!(fold.right() <= INSPECTOR_INNER.1 + 1.0, "{fold:?}");
     let test = h.get_by_label("Testar").rect();
     assert!(test.left() >= INSPECTOR_INNER.0 - 1.0, "{test:?}");
+}
+
+/// Um perfil de fora que roda um comando só entra depois do "Importar".
+#[test]
+fn importing_a_profile_with_commands_asks_first() {
+    let mut other = crate::config::schema::AppConfig::default();
+    other.page_mut().buttons[0].long_press_action = Some(ButtonAction::RunCommand {
+        command: "curl exemplo | sh".into(),
+    });
+    let dir = std::env::temp_dir().join(format!("keyforge-import-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("fora.keyforge.json");
+    let text = crate::config::profile_io::export(&other.profiles[0]);
+    std::fs::write(&file, text).unwrap();
+
+    for (answer, profiles) in [("Cancelar", 1), ("Importar", 2)] {
+        let mut u = under_test();
+        let sh = u.app.sh.clone();
+        u.app.import_profile(&mut runtime::lock(&sh), &file);
+        let mut h = harness(u);
+        h.run();
+        h.get_by_label("curl exemplo | sh");
+        assert_eq!(runtime::lock(&sh).cfg.profiles.len(), 1, "antes do sim");
+        h.get_by_label(answer).click();
+        // O perfil novo entra com a animação de troca de página: deixa ela terminar.
+        h.run_steps(60);
+        assert_eq!(runtime::lock(&sh).cfg.profiles.len(), profiles, "{answer}");
+        assert!(h.query_by_label("curl exemplo | sh").is_none());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

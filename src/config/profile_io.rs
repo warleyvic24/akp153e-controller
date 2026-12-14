@@ -73,17 +73,28 @@ pub fn export(p: &Profile) -> String {
     serde_json::to_string_pretty(&bundle).unwrap_or_default()
 }
 
-/// Lê um arquivo exportado e o acrescenta a `cfg` como perfil novo (com id novo e nome sem
-/// repetir). As imagens vão para `icon_dir`. Devolve o índice do perfil novo.
-pub fn import(
-    cfg: &mut AppConfig,
-    text: &str,
-    icon_dir: &std::path::Path,
-) -> Result<usize, ConfigError> {
+/// Arquivo de perfil lido e conferido, ainda fora da config: nada foi gravado.
+pub struct Incoming(Bundle);
+
+impl Incoming {
+    pub fn profile(&self) -> &Profile {
+        &self.0.profile
+    }
+}
+
+/// Lê um arquivo exportado, sem mudar nada no PC.
+pub fn parse(text: &str) -> Result<Incoming, ConfigError> {
     let bundle: Bundle = serde_json::from_str(text)?;
     if ![FORMAT, LEGACY_FORMAT].contains(&bundle.format.as_str()) || bundle.version > VERSION {
         return Err(ConfigError::Unsupported);
     }
+    Ok(Incoming(bundle))
+}
+
+/// Acrescenta a `cfg` o perfil lido (com id novo e nome sem repetir). As imagens vão para
+/// `icon_dir`. Devolve o índice do perfil novo.
+pub fn add(cfg: &mut AppConfig, incoming: Incoming, icon_dir: &std::path::Path) -> usize {
+    let bundle = incoming.0;
     let mut profile = bundle.profile;
     let mut saved: BTreeMap<String, Option<String>> = BTreeMap::new();
     for ap in appearances(&mut profile) {
@@ -130,12 +141,20 @@ pub fn import(
     cfg.profiles.push(profile);
     let sane = std::mem::take(cfg).sanitized();
     *cfg = sane;
-    Ok(cfg.profiles.len() - 1)
+    cfg.profiles.len() - 1
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn import(
+        cfg: &mut AppConfig,
+        text: &str,
+        icon_dir: &std::path::Path,
+    ) -> Result<usize, ConfigError> {
+        Ok(add(cfg, parse(text)?, icon_dir))
+    }
 
     fn temp_dir(name: &str) -> std::path::PathBuf {
         let dir =
