@@ -260,3 +260,23 @@ fn the_four_sound_actions_live_under_one_kind() {
     // O tipo continua "Som": a troca é entre os jeitos de usá-lo.
     h.get_by_label("Tipo de ação: Som. Trocar");
 }
+
+/// O resumo da ação vai no título da seção: um comando comprido empurrava o painel inteiro.
+#[test]
+fn a_long_summary_in_a_fold_title_stays_inside_the_inspector() {
+    let mut u = under_test();
+    let command = "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW".to_string();
+    {
+        let mut g = runtime::lock(&u.app.sh);
+        let b = &mut g.cfg.page_mut().buttons[0];
+        b.action = ButtonAction::Clock;
+        b.long_press_action = Some(ButtonAction::RunCommand { command });
+    }
+    u.app.selected = 0;
+    let mut h = harness(u);
+    h.run();
+    let fold = h.get_by_label_contains("Ao segurar · Roda: WWW").rect();
+    assert!(fold.right() <= INSPECTOR_INNER.1 + 1.0, "{fold:?}");
+    let test = h.get_by_label("Testar").rect();
+    assert!(test.left() >= INSPECTOR_INNER.0 - 1.0, "{test:?}");
+}

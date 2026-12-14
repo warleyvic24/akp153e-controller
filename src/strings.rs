@@ -633,6 +633,7 @@ const EN: &[(&str, &str)] = &[
     ("Emojis", "Emojis"),
     ("Banco de sons", "Sound bank"),
     ("O que fazer", "What to do"),
+    ("Escolha o banco e o som", "Choose the bank and the sound"),
     ("Parar todos", "Stop all"),
     ("Um arquivo", "One file"),
     (

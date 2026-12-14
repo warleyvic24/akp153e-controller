@@ -77,12 +77,19 @@ pub fn fold(
 ) {
     let title = crate::strings::t(title);
     let header = match summary {
-        Some(s) => RichText::new(format!("{title} · {s}")),
-        None => RichText::new(title),
+        Some(s) => format!("{title} · {s}"),
+        None => title.to_string(),
     };
+    // O título não quebra nem encolhe sozinho: um resumo longo alargava o painel inteiro.
+    let spacing = ui.spacing();
+    let width = ui.available_width() - spacing.indent - 2.0 * spacing.button_padding.x;
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let mut job = egui::text::LayoutJob::simple_singleline(header, font, pal.fg);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+    let header = ui.painter().layout_job(job);
     ui.add_space(space::XS);
     let chevron = pal.muted;
-    egui::CollapsingHeader::new(header.strong().color(pal.fg))
+    egui::CollapsingHeader::new(header)
         .id_salt(id)
         .default_open(on)
         .icon(move |ui, openness, resp| {

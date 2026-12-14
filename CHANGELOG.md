@@ -14,7 +14,7 @@ e este projeto adota [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 - "Pressione/segure" e "Clique duplo" não faziam nada ao apertar a tecla: as teclas que os usavam
   agora têm a ação em "Ao segurar" e em "Clique duplo"
 - Importar um perfil desliga as trocas de perfil também dentro de multi-ações
-- A aba Aparência passava da borda do painel, e nomes longos da grade de ações se sobrepunham
+- A aba Aparência e títulos com resumo longo passavam da borda do painel, e nomes longos da grade de ações se sobrepunham
 
 ### Adicionado
 - Atalhos com Home, End, PageUp, PageDown, Insert, F13 a F24 e símbolos, também no gravador

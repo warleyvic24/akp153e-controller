@@ -64,9 +64,15 @@ pub(crate) fn action_summary(a: &ButtonAction, targets: &Targets) -> Option<Stri
             "OBS: {} · {}",
             &[&t(super::obs_ui::command_label(*command)), target],
         ),
+        ButtonAction::SoundBank { name, .. } if name.trim().is_empty() => {
+            t("Banco de sons").to_string()
+        }
+        ButtonAction::PlaySoundBank { bank, .. } if bank.is_empty() => {
+            t("Som do banco").to_string()
+        }
         ButtonAction::SoundBank { name, .. } => tf("Banco: {}", &[name]),
         ButtonAction::PlaySoundBank { bank, index, .. } => {
-            tf("Banco {}: som {}", &[bank, &index.to_string()])
+            tf("Banco {}: som {}", &[bank, &(index + 1)])
         }
         ButtonAction::StopAllSounds => t("Parar todos os sons").to_string(),
     };

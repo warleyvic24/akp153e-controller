@@ -41,6 +41,14 @@ pub(crate) fn action_problem(a: &ButtonAction, targets: &Targets) -> Option<&'st
         ButtonAction::PlaySound { path } if path.trim().is_empty() => {
             Some("Escolha o arquivo de som")
         }
+        ButtonAction::PlaySoundBank { bank, index, .. }
+            if targets
+                .sound_banks()
+                .get(bank)
+                .is_none_or(|sounds| *index >= sounds.len()) =>
+        {
+            Some("Escolha o banco e o som")
+        }
         ButtonAction::RunCommand { command } if command.trim().is_empty() => {
             Some("Digite o comando que a tecla roda")
         }
@@ -100,6 +108,24 @@ mod tests {
         assert!(action_problem(&webhook("https://"), &t).is_some());
         assert!(action_problem(&webhook("ftp://host"), &t).is_some());
         assert_eq!(action_problem(&webhook(" HTTPS://host/a "), &t), None);
+    }
+
+    #[test]
+    fn a_bank_sound_needs_a_bank_that_has_it() {
+        let mut cfg = AppConfig::default();
+        cfg.page_mut().buttons[0].action = ButtonAction::SoundBank {
+            name: "Risos".into(),
+            sounds: vec!["/a.ogg".into()],
+        };
+        let t = Targets::from(&cfg);
+        let play = |bank: &str, index| ButtonAction::PlaySoundBank {
+            bank: bank.into(),
+            index,
+            volume: 1.0,
+        };
+        assert_eq!(action_problem(&play("Risos", 0), &t), None);
+        assert!(action_problem(&play("Risos", 1), &t).is_some());
+        assert!(action_problem(&play("", 0), &t).is_some());
     }
 
     #[test]
