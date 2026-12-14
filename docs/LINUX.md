@@ -75,8 +75,9 @@ Depois reconecte o aparelho (a regra udev vale para o usuário logado).
   recolhida atrás do ícone de expandir.
 - **Trazer o editor para a frente:** feito pelo `hyprctl` (já instalado com o Hyprland), na sintaxe
   antiga ou, se o Hyprland a recusar (config em Lua), na nova `hl.dsp.focus`.
-- **Atalhos de teclado:** a build do Linux usa o protocolo de teclado virtual do Wayland, que o Hyprland
-  aceita, para as teclas chegarem também aos apps nativos do Wayland. Isso ainda não foi provado.
+- **Atalhos de teclado:** usam o teclado virtual do Wayland; o X11 só entra onde ele não existe. Provado em
+  2026-12-14 num Sway sem tela (layout US), num app Wayland e num XWayland: texto com acentos, Ctrl, Alt,
+  Super e Shift com letras, números e símbolos. Falta provar no Hyprland, pelo aparelho.
 - **Mixer:** o `pactl` vem do `libpulse`; o `pipewire-pulse` do Omarchy atende os mesmos comandos.
 
 ## Diferenças em relação ao Windows

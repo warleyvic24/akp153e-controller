@@ -19,7 +19,9 @@ use tracing_subscriber::{fmt, EnvFilter};
 pub const LOG_MAX_BYTES: usize = 10 * 1024 * 1024;
 /// Arquivos guardados no total: o atual mais 4 antigos (`.1` a `.4`).
 pub const LOG_FILES: usize = 5;
-const DEFAULT_FILTER: &str = "warn,keyforge=info";
+// O enigo tenta mais de uma conexão e registra como erro a que não existe; a falha que importa
+// volta como `Err` e quem registra é o executor de ações.
+const DEFAULT_FILTER: &str = "warn,keyforge=info,enigo=off";
 
 /// Quem está registrando: muda o formato e o arquivo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

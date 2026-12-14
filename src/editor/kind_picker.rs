@@ -11,10 +11,12 @@ use eframe::egui;
 
 const KIND_COLUMNS: usize = 4;
 const KIND_GAP: f32 = 6.0;
-const KIND_TILE_HEIGHT: f32 = 54.0;
+/// Cabe o ícone e um nome em duas linhas ("Pressione/segure").
+const KIND_TILE_HEIGHT: f32 = 62.0;
 const KIND_ICON: f32 = 18.0;
 const KIND_ICON_TOP: f32 = 19.0;
-const KIND_LABEL_BOTTOM: f32 = 13.0;
+/// Do pé do bloco ao meio do nome.
+const KIND_LABEL_BOTTOM: f32 = 18.0;
 const KIND_ON_TINT: f32 = 0.12;
 const KIND_HOVER_TINT: f32 = 0.08;
 /// Altura da linha do tipo escolhido (acima do alvo mínimo de 24 px).
@@ -180,12 +182,15 @@ fn kind_tile(
     }
     let icon_at = egui::pos2(rect.center().x, rect.top() + KIND_ICON_TOP);
     icon_picker::paint_any(p, cx.ctx, icon_at, KIND_ICON, kind.icon(), fg);
-    p.text(
-        egui::pos2(rect.center().x, rect.bottom() - KIND_LABEL_BOTTOM),
-        egui::Align2::CENTER_CENTER,
-        label,
-        egui::FontId::proportional(text::CAPTION),
-        fg,
+    // O nome quebra dentro do bloco: numa linha só, os longos passavam por cima dos vizinhos.
+    let font = egui::FontId::proportional(text::CAPTION);
+    let mut job = egui::text::LayoutJob::simple(label.to_string(), font, fg, rect.width() - 4.0);
+    job.halign = egui::Align::Center;
+    let galley = p.layout_job(job);
+    let label_at = egui::pos2(
+        rect.center().x,
+        rect.bottom() - KIND_LABEL_BOTTOM - galley.size().y / 2.0,
     );
+    p.galley(label_at, galley, fg);
     resp
 }

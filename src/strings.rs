@@ -604,6 +604,7 @@ const EN: &[(&str, &str)] = &[
     ("Dois toques rápidos disparam outra ação", "Two quick presses trigger another action"),
     ("Press/hold: ação diferente ao segurar", "Press/hold: different action on hold"),
     ("Clique duplo: ação em dois toques rápidos", "Double tap: action on two quick presses"),
+    ("Com a tecla Super (Windows)", "With the Super (Windows) key"),
     ("Pressione / segure", "Press / hold"),
     ("Ao tocar (tap)", "On press (tap)"),
     ("Ao segurar (hold)", "On hold"),

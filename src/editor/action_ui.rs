@@ -133,6 +133,10 @@ fn key_name(k: egui::Key) -> Option<String> {
         ArrowLeft => "left".to_string(),
         ArrowRight => "right".to_string(),
         Escape => "esc".to_string(),
+        // O sinal de menos do egui é tipográfico ("−"), não o do teclado.
+        Minus => "-".to_string(),
+        Comma | Period | Equals | Semicolon | Backslash | Slash | OpenBracket | CloseBracket
+        | Backtick => k.symbol_or_name().to_string(),
         _ => k.name().to_lowercase(),
     };
     engine::actions::is_valid_key(&name).then_some(name)
@@ -144,6 +148,7 @@ fn capture_hotkey(ctx: &egui::Context) -> Option<Capture> {
         i.events.iter().find_map(|e| {
             let egui::Event::Key {
                 key,
+                physical_key,
                 pressed: true,
                 modifiers,
                 ..
@@ -154,7 +159,8 @@ fn capture_hotkey(ctx: &egui::Context) -> Option<Capture> {
             if *key == egui::Key::Escape && !modifiers.any() {
                 return Some(Capture::Cancel);
             }
-            let name = key_name(*key)?;
+            // Com Shift, "1" chega como "!": aí vale a tecla física.
+            let name = key_name(*key).or_else(|| key_name((*physical_key)?))?;
             let mut keys = Vec::new();
             for (held, modifier) in [
                 (modifiers.ctrl, "ctrl"),
@@ -477,7 +483,7 @@ fn hotkey_editor(
         }
     });
     let mut changed = hotkey_recorder(ui, cx, id, keys, rec);
-    // Digitar o atalho é para quem precisa de uma tecla que o gravador não pega (ex.: Super).
+    changed |= super_toggle(ui, keys);
     widgets::fold(
         ui,
         &format!("{id}-keys-advanced"),
@@ -516,6 +522,25 @@ fn hotkey_editor(
     changed
 }
 
+fn is_super(key: &str) -> bool {
+    ["meta", "super", "win"]
+        .iter()
+        .any(|name| key.eq_ignore_ascii_case(name))
+}
+
+/// Liga a tecla Super no atalho. Ela não dá para gravar: o sistema fica com as combinações dela.
+fn super_toggle(ui: &mut egui::Ui, keys: &mut Vec<String>) -> bool {
+    let mut on = keys.iter().any(|k| is_super(k));
+    if !widgets::checkbox(ui, &mut on, "Com a tecla Super (Windows)").changed() {
+        return false;
+    }
+    keys.retain(|k| !is_super(k));
+    if on {
+        keys.insert(0, "meta".to_string());
+    }
+    true
+}
+
 /// Chave do pedido de devolver o foco ao "Gravar atalho" quando a gravação termina.
 const REFOCUS_RECORDER: &str = "refocus-recorder";
 
@@ -543,7 +568,11 @@ fn hotkey_recorder(
             widgets::live_region(ui.ctx(), msg.id);
         });
         match capture_hotkey(cx.ctx) {
-            Some(Capture::Keys(k)) => {
+            Some(Capture::Keys(mut k)) => {
+                // Gravar de novo não desmarca a Super.
+                if let Some(held) = keys.iter().find(|k| is_super(k)) {
+                    k.insert(0, held.clone());
+                }
                 *keys = k;
                 *rec = None;
                 changed = true;

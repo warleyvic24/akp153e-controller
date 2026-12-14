@@ -9,13 +9,24 @@ use eframe::egui::{self, vec2, Color32};
 const SWATCH_SIZE: f32 = 26.0;
 const SWATCH_RADIUS: f32 = 8.0;
 const SWATCH_GAP: f32 = 8.0;
-const SLIDER_VALUE_RESERVED: f32 = 72.0; // caixa numérica à direita do slider
 const SLIDER_MIN_WIDTH: f32 = 100.0;
+/// Folga para a borda da caixa do valor.
+const SLIDER_SLACK: f32 = 4.0;
 
 /// Estica a trilha do próximo slider até a borda do painel (a padrão tem só 100 px).
-fn fill_slider_width(ui: &mut egui::Ui) {
-    ui.spacing_mut().slider_width =
-        (ui.available_width() - SLIDER_VALUE_RESERVED).max(SLIDER_MIN_WIDTH);
+/// `widest` é o maior valor que a caixa à direita mostra: um espaço fixo não servia para toda
+/// fonte, e a sobra empurrava o painel inteiro para fora da borda.
+fn fill_slider_width(ui: &mut egui::Ui, widest: &str) {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let text = ui
+        .painter()
+        .layout_no_wrap(widest.to_string(), font, egui::Color32::WHITE)
+        .size()
+        .x;
+    let spacing = ui.spacing();
+    let value_box = (text + 2.0 * spacing.button_padding.x).max(spacing.interact_size.x);
+    let track = ui.available_width() - value_box - spacing.item_spacing.x - SLIDER_SLACK;
+    ui.spacing_mut().slider_width = track.max(SLIDER_MIN_WIDTH);
 }
 
 /// Extensões de imagem aceitas para a tecla. PNG e JPG são usados como estão; SVG e ICO viram PNG
@@ -209,7 +220,7 @@ fn image_section(ui: &mut egui::Ui, b: &mut ButtonConfig, pal: &Palette) -> bool
 fn font_section(ui: &mut egui::Ui, b: &mut ButtonConfig, pal: &Palette) -> bool {
     let mut changed = false;
     let label = widgets::section(ui, "Tamanho da fonte", pal);
-    fill_slider_width(ui);
+    fill_slider_width(ui, "48.0 px");
     let mut font_size = b.appearance.font_size;
     changed |= widgets::slider(ui, &mut font_size, 8.0..=48.0, " px")
         .labelled_by(label)
@@ -293,7 +304,7 @@ pub fn action_pane(
                 changed |= action_editor(ui, cx, "lact", a, rec);
                 // O tempo só importa com uma ação ao segurar: fica junto dela.
                 let label = widgets::section(ui, "Segurar a partir de", pal);
-                fill_slider_width(ui);
+                fill_slider_width(ui, "2000 ms");
                 let mut threshold = b.long_press_threshold_ms as f32;
                 changed |= widgets::slider(ui, &mut threshold, 100.0..=2000.0, " ms")
                     .labelled_by(label)

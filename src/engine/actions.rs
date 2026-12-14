@@ -337,13 +337,36 @@ fn with_enigo(job: impl FnOnce(&mut Enigo) -> Result<(), String>) -> Result<(), 
     let mut slot = crate::sync::lock(&ENIGO);
     let enigo = match slot.take() {
         Some(enigo) => enigo,
-        None => Enigo::new(&Settings::default()).map_err(|e| e.to_string())?,
+        None => new_enigo().map_err(|e| e.to_string())?,
     };
     let result = job(slot.insert(enigo));
     if result.is_err() {
         *slot = None;
     }
     result
+}
+
+#[cfg(windows)]
+fn new_enigo() -> Result<Enigo, enigo::NewConError> {
+    Enigo::new(&Settings::default())
+}
+
+/// No Wayland o enigo abre também o X11 e manda cada tecla pelos dois: um app do XWayland recebia
+/// algumas em dobro (um "mudo" que liga e desliga). Com o teclado virtual do Wayland no ar, o X11
+/// fica de fora; ele é a reserva de onde esse teclado não existe (GNOME, KDE e sessões X11).
+#[cfg(not(windows))]
+fn new_enigo() -> Result<Enigo, enigo::NewConError> {
+    if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty()) {
+        let wayland_only = Settings {
+            // Nome que não é um display: a conexão X11 falha na hora.
+            x11_display: Some("nenhum".into()),
+            ..Settings::default()
+        };
+        if let Ok(enigo) = Enigo::new(&wayland_only) {
+            return Ok(enigo);
+        }
+    }
+    Enigo::new(&Settings::default())
 }
 
 /// Só métodos usuais; qualquer outro texto é recusado em vez de virar GET sem aviso.
@@ -404,6 +427,23 @@ fn parse_key(s: &str) -> Option<Key> {
         "f10" => Key::F10,
         "f11" => Key::F11,
         "f12" => Key::F12,
+        "f13" => Key::F13,
+        "f14" => Key::F14,
+        "f15" => Key::F15,
+        "f16" => Key::F16,
+        "f17" => Key::F17,
+        "f18" => Key::F18,
+        "f19" => Key::F19,
+        "f20" => Key::F20,
+        "f21" => Key::F21,
+        "f22" => Key::F22,
+        "f23" => Key::F23,
+        "f24" => Key::F24,
+        "home" => Key::Home,
+        "end" => Key::End,
+        "pageup" => Key::PageUp,
+        "pagedown" => Key::PageDown,
+        "insert" => Key::Insert,
         "playpause" => Key::MediaPlayPause,
         "next" => Key::MediaNextTrack,
         "prev" => Key::MediaPrevTrack,
@@ -429,18 +469,85 @@ fn hotkey(keys: &[String]) -> Result<(), String> {
         .iter()
         .map(|k| parse_key(k).ok_or(format!("tecla inválida: {k}")))
         .collect::<Result<_, _>>()?;
+    #[cfg(not(windows))]
+    let strokes = strokes(&parsed);
+    #[cfg(windows)]
+    let strokes: Vec<Stroke> = parsed.into_iter().map(Stroke::Key).collect();
     with_enigo(|e| {
-        press_chord(&parsed, |key, direction| {
-            e.key(key, direction).map_err(|e| e.to_string())
+        press_chord(&strokes, |stroke, direction| {
+            match stroke {
+                Stroke::Key(key) => e.key(key, direction),
+                #[cfg(not(windows))]
+                Stroke::Code(code) => e.raw(code, direction),
+            }
+            .map_err(|e| e.to_string())
         })
     })
 }
 
+/// Uma tecla a apertar: pelo nome ou pela posição no teclado.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Stroke {
+    Key(Key),
+    #[cfg(not(windows))]
+    Code(u16),
+}
+
+/// Código xkb (evdev + 8) da tecla "1" da fileira de números; as outras vêm em seguida, até o "0".
+#[cfg(not(windows))]
+const DIGIT_ROW: u16 = 10;
+
+/// Símbolos e o que cada um vira com Shift (US; o que muda no ABNT2 são os números, que vão por
+/// posição).
+#[cfg(not(windows))]
+const SHIFTED: [(char, char); 11] = [
+    ('-', '_'),
+    ('=', '+'),
+    ('[', '{'),
+    (']', '}'),
+    ('\\', '|'),
+    (';', ':'),
+    ('\'', '"'),
+    (',', '<'),
+    ('.', '>'),
+    ('/', '?'),
+    ('`', '~'),
+];
+
+/// As teclas de um atalho como o enigo precisa delas no Linux. No Wayland ele procura o caractere
+/// no estado atual do teclado: com o Shift apertado, "m" não existe (existe "M"), e ele troca o mapa
+/// do teclado no meio do atalho, o que solta o Ctrl e o Shift. Por isso, depois do Shift, a letra
+/// vai maiúscula, o símbolo vai na forma com Shift e o número vai pela posição da tecla.
+#[cfg(not(windows))]
+fn strokes(keys: &[Key]) -> Vec<Stroke> {
+    let mut shift = false;
+    keys.iter()
+        .map(|key| {
+            shift |= *key == Key::Shift;
+            match *key {
+                Key::Unicode(c) if shift => with_shift(c),
+                key => Stroke::Key(key),
+            }
+        })
+        .collect()
+}
+
+#[cfg(not(windows))]
+fn with_shift(c: char) -> Stroke {
+    if let Some(digit) = c.to_digit(10) {
+        // A fileira começa no 1 e termina no 0.
+        return Stroke::Code(DIGIT_ROW + (digit as u16 + 9) % 10);
+    }
+    let shifted = SHIFTED.iter().find(|(plain, _)| *plain == c);
+    let upper = || c.to_uppercase().next().unwrap_or(c);
+    Stroke::Key(Key::Unicode(shifted.map_or_else(upper, |(_, s)| *s)))
+}
+
 /// Aperta as teclas em ordem e solta em ordem inversa. Se um aperto falhar, solta as já apertadas
 /// antes de devolver o erro (senão Ctrl/Win ficariam presos no sistema); a soltura tenta todas.
-fn press_chord(
-    keys: &[Key],
-    mut send: impl FnMut(Key, Direction) -> Result<(), String>,
+fn press_chord<K: Copy>(
+    keys: &[K],
+    mut send: impl FnMut(K, Direction) -> Result<(), String>,
 ) -> Result<(), String> {
     for (i, key) in keys.iter().enumerate() {
         if let Err(e) = send(*key, Direction::Press) {
@@ -469,6 +576,28 @@ mod tests {
         assert!(parse_key("a").is_some());
         assert!(parse_key("playpause").is_some());
         assert!(parse_key("naoexiste").is_none());
+        for name in ["f13", "f24", "home", "end", "pageup", "pagedown", "insert"] {
+            assert!(parse_key(name).is_some(), "{name}");
+        }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn after_shift_the_key_goes_in_its_shifted_form() {
+        let sent = |names: &[&str]| {
+            let keys: Vec<Key> = names.iter().map(|n| parse_key(n).unwrap()).collect();
+            *strokes(&keys).last().unwrap()
+        };
+        assert_eq!(
+            sent(&["ctrl", "shift", "m"]),
+            Stroke::Key(Key::Unicode('M'))
+        );
+        assert_eq!(sent(&["shift", "/"]), Stroke::Key(Key::Unicode('?')));
+        assert_eq!(sent(&["meta", "shift", "1"]), Stroke::Code(10));
+        assert_eq!(sent(&["meta", "shift", "0"]), Stroke::Code(19));
+        // Sem Shift, e nas teclas com nome, nada muda.
+        assert_eq!(sent(&["ctrl", "m"]), Stroke::Key(Key::Unicode('m')));
+        assert_eq!(sent(&["shift", "f5"]), Stroke::Key(Key::F5));
     }
 
     #[test]

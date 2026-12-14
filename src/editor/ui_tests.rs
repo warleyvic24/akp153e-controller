@@ -149,3 +149,79 @@ fn a_folder_is_made_from_the_library_and_opened_from_the_key_panel() {
     }
     h.get_by_label_contains("Pasta: Pasta 1");
 }
+
+/// Bordas do inspetor na janela de teste (1600 de largura com 8 de margem do egui_kittest; painel
+/// de 340 com 14 de margem).
+const INSPECTOR_INNER: (f32, f32) = (1592.0 - 340.0 + 14.0, 1592.0 - 14.0);
+
+#[test]
+fn the_look_tab_stays_inside_the_inspector() {
+    let mut u = under_test();
+    u.app.selected = 0;
+    u.app.tab = 1;
+    let mut h = harness(u);
+    h.run();
+    let (left, right) = INSPECTOR_INNER;
+    let label = h.get_by_label("Mostrar rótulo").rect();
+    assert!(label.left() >= left - 1.0, "cortado à esquerda: {label:?}");
+    let pick = h.get_by_label("Escolher").rect();
+    assert!(pick.right() <= right + 1.0, "passa da direita: {pick:?}");
+}
+
+#[test]
+fn the_super_key_is_switched_on_and_off_in_a_shortcut() {
+    let mut u = under_test();
+    runtime::lock(&u.app.sh).cfg.page_mut().buttons[0].action = ButtonAction::Hotkey {
+        keys: vec!["shift".into(), "1".into()],
+    };
+    u.app.selected = 0;
+    let mut h = harness(u);
+    h.run();
+    h.get_by_label("Com a tecla Super (Windows)").click();
+    h.run();
+    let keys = |h: &Harness<'_, Under>| match first_key(h) {
+        ButtonAction::Hotkey { keys } => keys.join("+"),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(keys(&h), "meta+shift+1");
+    h.get_by_label("Com a tecla Super (Windows)").click();
+    h.run();
+    assert_eq!(keys(&h), "shift+1");
+}
+
+#[test]
+fn recording_takes_symbols_navigation_keys_and_shifted_digits() {
+    let mut u = under_test();
+    runtime::lock(&u.app.sh).cfg.page_mut().buttons[0].action =
+        ButtonAction::Hotkey { keys: vec![] };
+    u.app.selected = 0;
+    let mut h = harness(u);
+    h.run();
+    let (ctrl, shift) = (egui::Modifiers::CTRL, egui::Modifiers::SHIFT);
+    for (key, physical, modifiers, expected) in [
+        (egui::Key::Minus, egui::Key::Minus, ctrl, "ctrl+-"),
+        (egui::Key::PageUp, egui::Key::PageUp, ctrl, "ctrl+pageup"),
+        (egui::Key::F13, egui::Key::F13, egui::Modifiers::NONE, "f13"),
+        (
+            egui::Key::Exclamationmark,
+            egui::Key::Num1,
+            shift,
+            "shift+1",
+        ),
+    ] {
+        h.get_by_label("Gravar atalho").click();
+        h.run();
+        h.event(egui::Event::Key {
+            key,
+            physical_key: Some(physical),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        });
+        h.run();
+        let ButtonAction::Hotkey { keys } = first_key(&h) else {
+            panic!("deixou de ser atalho");
+        };
+        assert_eq!(keys.join("+"), expected);
+    }
+}
