@@ -81,7 +81,7 @@ fn the_editor_opens_dialogs_only_through_the_shared_modal() {
     assert!(raw.is_empty(), "janela crua no editor: {raw:?}");
 }
 
-/// Componentes de interface cruas do egui só podem viver em `widgets.rs`. Todo o resto do editor
+/// Componentes de interface cruas do egui só podem viver em `widgets.rs` e `widgets/`. Todo o resto do editor
 /// usa os wrappers canônicos (`text_field`, `secondary_button`, `slider`,
 /// `combo_box`, `scroll_area`, `checkbox`, `pill`, `icon_button`, `segment`, `status_chip`,
 /// `swatch`, `fold`, `modal`), que padronizam altura, raio, contraste e rótulo falado.
@@ -98,7 +98,8 @@ fn no_raw_egui_widgets_outside_widgets_rs() {
     ];
     let mut wrong = Vec::new();
     for (file, src) in crate::test_support::sources_without_tests() {
-        if file == "editor/widgets.rs" || !file.starts_with("editor/") {
+        let allowed = file == "editor/widgets.rs" || file.starts_with("editor/widgets/");
+        if allowed || !file.starts_with("editor/") {
             continue;
         }
         for rw in &raw_widgets {
@@ -164,4 +165,17 @@ fn every_unsafe_block_explains_its_safety() {
         "`unsafe` sem `// SAFETY:` acima:\n{}",
         wrong.join("\n")
     );
+}
+
+/// Arquivo grande demais é difícil de ler e de revisar: passou do limite, divide-se por assunto.
+#[test]
+fn no_source_file_is_longer_than_the_limit() {
+    const MAX_LINES: usize = 800;
+    let long: Vec<String> = crate::test_support::sources_without_tests()
+        .into_iter()
+        .map(|(file, src)| (file, src.lines().count()))
+        .filter(|(_, lines)| *lines > MAX_LINES)
+        .map(|(file, lines)| format!("{file}: {lines} linhas"))
+        .collect();
+    assert!(long.is_empty(), "acima de {MAX_LINES} linhas: {long:?}");
 }
