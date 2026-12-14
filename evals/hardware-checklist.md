@@ -43,3 +43,18 @@ Preparação: abra o editor, ponha uma ação visível em cada botão testado (p
 - Como o app oficial mostra CPU/memória ao vivo na lateral não está em nenhuma documentação pública.
 
 Para registrar um resultado, troque "não verificado" por `ok AAAA-MM-DD` ou descreva o defeito. Um defeito vira uma issue (modelo "Defeito") com a saída de `keyforge.exe --probe`.
+
+## Quedas do USB (aberto)
+
+2026-12-14, Linux: 25 quedas em 2 minutos (11:38 a 11:40), com `device not accepting address ... error -71` no
+`journalctl -k`, e nenhuma nos 90 s observados depois. Parte delas aconteceu antes de o Keyforge reconectar, o que
+aponta para cabo, porta ou aparelho. Mesmo sintoma de 2026-10-29 (`docs/LINUX.md`). Falta repetir em outra porta, direto
+no computador, com outro cabo de dados.
+
+## Pendências de código
+
+- Ao importar um perfil, mostrar os comandos e webhooks que ele traz e pedir confirmação.
+- Exportar um perfil sem as URLs e os corpos de webhook.
+- Senha do OBS no chaveiro do sistema, em vez de texto puro na config.
+- Porta de controle no Windows: conferir o dono do outro processo, como no Linux.
+- Conferir o editor com leitor de tela (Orca e NVDA).

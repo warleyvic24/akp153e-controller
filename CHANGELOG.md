@@ -5,13 +5,25 @@ Todas as mudanças notáveis deste projeto serão documentadas neste arquivo.
 O formato é baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.0.0/),
 e este projeto adota [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [Não lançado]
+
+### Removido
+- Métricas Prometheus (`/metrics`) e o perfilador `puffin`; o log e o `/health` continuam
+- Configuração do instalador MSI: dependia de uma ferramenta que não existe, e a tag `v0.1.1` não gerou release
+- Regressão visual do CI, que nunca reprovava
+
+### Alterado
+- Falha ao abrir um aparelho conectado (ex.: sem permissão) aparece no log
+- O pacote Arch usa a versão do `Cargo.toml`
+
+### Correção deste registro
+- A 0.1.1 anunciava aviso ao importar perfil, exportação sem segredos e porta de controle por socket Unix ou
+  named pipe. Nada disso foi implementado; o que vale está no `SECURITY.md`
+
 ## [0.1.1] — 2026-11-02
 
 ### ✨ Adicionado
-- **Segurança (P0):** Confirmação de importação de perfil com listagem de ações de risco (shell, webhook, texto digitado) antes de aplicar
 - **Segurança (P0):** Tokens de webhook removidos dos logs — apenas `scheme://host` são registrados
-- **Segurança (P0):** Porta de controle Unix socket (`$XDG_RUNTIME_DIR/keyforge/`) / named pipe (Windows) com autenticação de usuário
-- **Segurança (P0):** Exportação com opção de redação de segredos ("Exportar sem segredos…")
 - **Observabilidade:** `tracing` com spans estruturados para USB, render, save e controle
 - **Observabilidade:** Endpoint `/health` na porta 47153 (HTTP e comando de controle)
 - **Observabilidade:** Métricas Prometheus (frames enviados, tempo de render, erros USB, reconexões)
@@ -39,14 +51,6 @@ e este projeto adota [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 - 7 chamadas `unwrap()`/`expect()` removidas dos caminhos de produção
 - 20 blocos `unsafe` com comentário `// SAFETY:` documentado
 
-### 📊 Métricas
-- 413 testes unitários + 6 de CLI passando (0 falhas)
-- `cargo clippy --all-targets -- -D warnings`: zero warnings
-- `cargo fmt --check`: limpo
-- `cargo deny check`: advisories, bans, licenses e fontes OK
-- Render de página: ~2,7 ms com cache (release)
-- Save de config: ~10 ms (assíncrono, fora da UI)
-
 ---
 
 ## [0.1.0] — 2026-10-31
@@ -54,7 +58,7 @@ e este projeto adota [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 ### ✨ Adicionado
 - Versão inicial do Keyforge para AKP153E
 - Suporte a Linux (service + editor)
-- Suporte a Windows (build CI/CD, instalador MSI)
+- Suporte a Windows
 - Protocolo USB versionado para o aparelho
 - Editor GUI com egui/eframe
 - Mixer de áudio (pactl Linux / Core Audio Windows)

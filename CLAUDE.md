@@ -1,6 +1,6 @@
 # Keyforge (Rust)
 
-Keyforge (antes "AKP153E Open Controller"): controlador livre de stream controllers; hoje o AJAZZ AKP153E (15 teclas LCD), com o plano de suportar outros em `docs/PLANO-APARELHOS.md`. A ordem do trabalho (aparelhos, interface e checklist) está em `docs/ROTEIRO.md`. Binário `keyforge`; config em `~/.config/Keyforge` (copiada uma vez da antiga `AJazz/AKP153E`, que fica como cópia). Rust + egui/eframe, Windows e Linux. O Linux (`platform/*_linux.rs`, `shell.rs` com `cfg`) é compilado pelo CI (`.github/workflows/ci.yml`) e foi rodado no Omarchy (Hyprland 0.56, config em Lua) em 2026-10-29: instalação, dependências e o que foi provado em `docs/LINUX.md`; precisa de regra udev (`packaging/linux/`) para o HID, `pactl` para o mixer e GTK/appindicator para a bandeja.
+Keyforge (antes "AKP153E Open Controller"): controlador livre de stream controllers; hoje o AJAZZ AKP153E (15 teclas LCD), com o plano de suportar outros em `docs/PLANO-APARELHOS.md`. O que falta provar ou fazer está em `evals/hardware-checklist.md`. Binário `keyforge`; config em `~/.config/Keyforge` (copiada uma vez da antiga `AJazz/AKP153E`, que fica como cópia). Rust + egui/eframe, Windows e Linux. O Linux (`platform/*_linux.rs`, `shell.rs` com `cfg`) é compilado pelo CI (`.github/workflows/ci.yml`) e foi rodado no Omarchy (Hyprland 0.56, config em Lua) em 2026-10-29: instalação, dependências e o que foi provado em `docs/LINUX.md`; precisa de regra udev (`packaging/linux/`) para o HID, `pactl` para o mixer e GTK/appindicator para a bandeja.
 Um executável, dois modos:
 
 - **Serviço** (`keyforge.exe --background`, bandeja, sem janela): dono do USB/HID, das ações e do desenho das teclas.
@@ -34,10 +34,10 @@ cargo build --release           # -> target\release\keyforge.exe
 ## Convenções
 
 - Comentários e mensagens ao usuário em português; nomes de código em inglês. Constantes nomeadas em vez de números soltos.
-- Nenhum arquivo acima de 800 linhas (hoje o maior é `editor/action_ui.rs`, ~775). Testes grandes vão para `tests.rs` ao lado (ex.: `mixer/tests.rs`).
+- Nenhum arquivo acima de 800 linhas sem contar os testes (conferido por `architecture_tests.rs`). Testes grandes vão para `tests.rs` ao lado (ex.: `mixer/tests.rs`).
 - Camadas em `src/`, dependência só para baixo (conferido por `architecture_tests.rs`). O editor usa do serviço apenas `service::runtime` (estado compartilhado); o serviço nunca usa o editor.
   - `main.rs`: lê os argumentos e escolhe o modo. `cli.rs`: log, `--run-action`, abertura do editor.
-  - `editor/`: janela egui. `mod.rs` (`App`), painéis `panes.rs`, ações `action_ui.rs` (tipo da ação em `kind_picker.rs`: grade aberta na tecla vazia, linha "App ▾" nas outras), inspetor `inspector.rs`, barras `bars.rs`, palco `stage.rs` (geometria do aparelho vinda do arquivo do modelo em `device_view.rs`), preferências `settings.rs`, avisos `toast.rs`, design `tokens.rs`/`theme.rs`/`widgets.rs`.
+  - `editor/`: janela egui. `mod.rs` (`App`), painéis `panes.rs`, ações `action_ui.rs` (tipo da ação em `kind_picker.rs`: grade aberta na tecla vazia, linha "App ▾" nas outras), inspetor `inspector.rs`, barras `bars.rs`, palco `stage.rs` (geometria do aparelho vinda do arquivo do modelo em `device_view.rs`), preferências `settings.rs`, avisos `toast.rs`, design `tokens.rs`/`theme.rs` e os componentes em `widgets/` (um arquivo por família).
   - `service/`: serviço em segundo plano (`mod.rs`), estado compartilhado `runtime.rs` (testes em `runtime/tests.rs`; dados ao vivo das teclas em `runtime/live.rs`, que o editor também liga para a prévia), thread do mixer `mixer_runtime.rs`, perfil automático `auto_profile.rs`, conexão com o OBS `obs_runtime.rs`, descanso da tela `sleep.rs`.
   - `obs/`: protocolo do obs-websocket 5 e estado do OBS, sem rede (testável); a rede fica em `service/obs_runtime.rs`.
   - `mixer/`: página de mixer, dados puros e testáveis; ação `open-mixer`.
@@ -51,8 +51,7 @@ cargo build --release           # -> target\release\keyforge.exe
 ## Hardware
 
 O aparelho do usuário enumera como HID `0300:3010` (usage page FFA0), tratado como protocolo v3 (JPEG 100 px, soltura reportada, pacote de 1024 com recuo para 512). O protocolo vem de documentação pública, não de engenharia reversa própria.
-**Verificado:** desenho das teclas (pelo log e pelo aparelho conectado), interface, ações de app/webhook/atalho, autostart, bandeja.
-**Não verificado:** aperto e soltura físicos das teclas, pressão longa pelo hardware.
+**Verificado e pendente:** a lista, com datas, está em `evals/hardware-checklist.md`.
 **Lateral:** no AKP153E é uma tela só de ~82 x 400 px, sem botões, que o aparelho trata como as 3 "teclas" da 6ª coluna (aparelho 15, 16, 17; apertos ali são ignorados). Cada uma desenha uma faixa de 82 x 200 a partir das linhas 0, 146 e 219, e a seguinte cobre a anterior: `graphics/side.rs` monta a tela e manda as 3 faixas em ordem (`UsbCmd::Side`), pelo mesmo BAT das teclas (tela, não flash). Geometria medida num `0300:3010` por bodyboarder2528/opendeck-akp153e-sac (27-10-2026); ainda não conferida neste aparelho. O `LOG` (logo de inicialização, grava na flash) continua sem implementar. Toda imagem ao aparelho cabe em 3 KB (`renderer::MAX_JPEG_BYTES`): imagens maiores em sequência derrubam a tela para o logo.
 Não afirme que "funciona" no aparelho sem prova do usuário. Os passos para provar cada item estão em `evals/hardware-checklist.md`.
 

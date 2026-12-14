@@ -1,7 +1,8 @@
 # Maintainer: warleyvic24
 # Compila o repositório local (esta pasta fica em packaging/arch). Uso: cd packaging/arch && makepkg -si
 pkgname=keyforge
-pkgver=0.1.0
+# A versão vem do Cargo.toml, para as duas nunca divergirem.
+pkgver=$(sed -n 's/^version = "\(.*\)"/\1/p' "$startdir/../../Cargo.toml" | head -n 1)
 pkgrel=1
 pkgdesc="Keyforge: software livre para stream controllers (AJAZZ AKP153E e outros)"
 # O pacote antigo tinha outro nome: este o substitui (binário, atalho e regra udev).

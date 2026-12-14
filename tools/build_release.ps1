@@ -1,13 +1,13 @@
 # Compila o release sem caminhos pessoais e gera dist\<nome>.zip com o checksum SHA-256.
-# Uso (na raiz do projeto):  powershell -File tools\build_release.ps1 -Version 0.1.0
+# Uso (na raiz do projeto):  powershell -File tools\build_release.ps1
 #
 # O Rust grava no .exe os caminhos dos arquivos de código (para mensagens de erro), o que revelaria
 # o nome de usuário de quem compilou. `--remap-path-prefix` troca esses caminhos por nomes neutros.
 # A compilação usa a pasta `target-release`, então funciona mesmo com o serviço rodando.
-param([string]$Version = "0.1.0")
-
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
+# A versão vem do Cargo.toml, para as duas nunca divergirem.
+$Version = (Select-String -Path (Join-Path $root "Cargo.toml") -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
 $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
 
 # Em caso de coincidência vence a regra mais à direita; por isso a mais geral (perfil do usuário) vai primeiro.

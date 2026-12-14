@@ -4,7 +4,7 @@
 
 Keyforge is open-source software for Windows and Linux that drives stream controllers. Today it supports the AJAZZ AKP153E (15 LCD keys) and its close Mirabox/AJAZZ relatives; more devices are planned ([docs/PLANO-APARELHOS.md](docs/PLANO-APARELHOS.md)). Formerly "AKP153E Open Controller", written in Rust with egui/eframe. It replaces the manufacturer's app and contains no code, firmware or assets from it.
 
-> **Status: early (v0.1).** Key drawing, the editor, app/webhook/shortcut actions, autostart and the tray icon are verified on a real device. Physical key press/release and long press are **not verified yet**; the side panel is a display without buttons on the AKP153E and is not used — see [`evals/hardware-checklist.md`](evals/hardware-checklist.md). This project is not affiliated with AJAZZ.
+> **Status: early (v0.1).** Key drawing, the editor, app/webhook/shortcut actions, autostart and the tray icon are verified on a real device, and on Linux so are key presses, live keys, OBS, automatic profiles, screen sleep and the side display. Long press and USB reconnection are **not verified yet**, and Windows has not been tested on the device recently — see [`evals/hardware-checklist.md`](evals/hardware-checklist.md). This project is not affiliated with AJAZZ.
 
 > **Not affiliated.** This is an independent project. It is not made, endorsed or supported by AJAZZ. "AJAZZ" and "AKP153E" are trademarks or product names of their respective owners and are used here only to say which device this software works with.
 

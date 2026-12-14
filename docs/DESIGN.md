@@ -1,7 +1,7 @@
 # Design system — Keyforge
 
 Regras para a interface do editor (egui). O código das escalas está em `src/editor/tokens.rs`, as cores em
-`src/editor/theme.rs` (`Palette`) e as peças reutilizáveis em `src/editor/widgets.rs`. O que não está num teste é
+`src/editor/theme.rs` (`Palette`) e as peças reutilizáveis em `src/editor/widgets/`. O que não está num teste é
 convenção: confira com os olhos nos dois temas antes de concluir. Só em build debug:
 `KEYFORGE_PREVIEW_THEME=light|dark` força o tema sem gravar, e `KEYFORGE_CONFIG_DIR=<pasta>` aponta o
 editor para uma cópia da config (com `config.json` dentro), para testar clicando, editando e
@@ -43,7 +43,7 @@ espaçamento artificial entre letras (só o logotipo "Keyforge" o tem).
 | `device_fg` | símbolos sobre as teclas, que são pretas nos dois temas |
 | destaque (`accent`) | escolhido pelo usuário; preenchimento direto, traço e ícone via `theme::ink` |
 
-## Componentes (`src/editor/widgets.rs`)
+## Componentes (`src/editor/widgets/`)
 
 | Peça | Regra |
 |---|---|
