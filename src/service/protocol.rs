@@ -71,8 +71,13 @@ pub(super) enum ControlResponse {
     ObsInfo(Value),
     /// Apps recentes, separados por tabulação.
     Apps { apps: String },
-    /// Aparelho conectado e tamanho do ícone em px.
-    Status { connected: bool, icon_px: u32 },
+    /// Aparelho conectado, tamanho do ícone em px e quedas do USB nos últimos minutos.
+    Status {
+        connected: bool,
+        icon_px: u32,
+        #[serde(default)]
+        drops: u32,
+    },
     /// Resultado do pedido de autoteste (`ok` = iniciou).
     Selftest { ok: bool, message: String },
     /// Saúde (os campos de `Health` vão no nível de cima da resposta).
@@ -394,6 +399,7 @@ mod tests {
             ControlResponse::Status {
                 connected: true,
                 icon_px: 96,
+                drops: 0,
             },
             ControlResponse::Selftest {
                 ok: true,

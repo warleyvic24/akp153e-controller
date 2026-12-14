@@ -23,6 +23,7 @@ e este projeto adota [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 - Ao importar um perfil, o editor mostra os comandos, programas, webhooks, sites e textos que ele traz e pede
   confirmação
 - "Exportar sem webhooks", para compartilhar um perfil sem os endereços e corpos
+- Aviso no editor quando o aparelho cai 3 vezes ou mais em 5 minutos (cabo ou porta)
 - Clique duplo em qualquer tecla, ao lado de "Ao segurar"; o toque simples dessa tecla espera a janela
 
 ### Removido

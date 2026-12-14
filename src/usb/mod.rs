@@ -83,8 +83,15 @@ fn profile_candidates(vid: u16, pid: u16) -> Vec<Profile> {
 #[derive(Debug)]
 pub enum UsbEvent {
     Status(bool),
-    Info { icon_px: u32 },
-    Key { index: usize, pressed: bool },
+    /// A conexão caiu sozinha (cabo, porta ou aparelho); vem antes do `Status(false)`.
+    Dropped,
+    Info {
+        icon_px: u32,
+    },
+    Key {
+        index: usize,
+        pressed: bool,
+    },
 }
 pub enum UsbCmd {
     Frame {
@@ -375,6 +382,7 @@ pub fn spawn(tx: Sender<UsbEvent>, rx: Receiver<UsbCmd>) {
                 }
                 Err(e) => {
                     tracing::warn!(error = %e, "conexão perdida");
+                    let _ = tx.send(UsbEvent::Dropped);
                 }
             }
             let _ = tx.send(UsbEvent::Status(false));

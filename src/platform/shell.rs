@@ -224,7 +224,9 @@ fn extract_response_text(json: &serde_json::Value) -> Option<String> {
         "status" => {
             let connected = json.get("connected").and_then(|v| v.as_bool())?;
             let icon_px = json.get("icon_px").and_then(|v| v.as_u64())?;
-            Some(format!("{} {}", connected as u8, icon_px))
+            // Um serviço mais antigo não conta as quedas.
+            let drops = json.get("drops").and_then(|v| v.as_u64()).unwrap_or(0);
+            Some(format!("{} {icon_px} {drops}", connected as u8))
         }
         "selftest" => {
             let ok = json.get("ok").and_then(|v| v.as_bool())?;

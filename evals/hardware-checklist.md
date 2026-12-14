@@ -30,6 +30,7 @@ Preparação: abra o editor, ponha uma ação visível em cada botão testado (p
 | 20 | Lateral "Sistema" | Faixa lateral no editor > "Sistema" | A faixa mostra CPU, RAM e temperatura em pé, atualizando sem piscar as teclas | ok 2026-10-31 (usuário, Linux, AKP153E 0300:3010) |
 | 21 | Embelezar página | Rodapé do palco > "Embelezar página" | Teclas ganham cor por categoria e degradê no editor e no aparelho; Ctrl+Z volta como estava | funciona; usuário prefere fundo preto puro (gosto pessoal, não defeito) |
 | 22 | Clique duplo | Aba Ação > "Clique duplo" com outra ação; toque uma vez e depois duas vezes rápido | Um toque faz a ação normal (após ~0,3 s); dois rápidos fazem só a do clique duplo | não verificado |
+| 23 | Conexão instável | Com o editor aberto, tire e ponha o cabo 3 vezes em menos de 5 min | Aviso "Conexão instável" com a contagem, mesmo com o aparelho de volta; some após 5 min sem quedas | não verificado |
 
 ## Tela lateral (atualizado em 2026-10-31)
 

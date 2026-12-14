@@ -311,3 +311,23 @@ fn importing_a_profile_with_commands_asks_first() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Várias quedas seguidas são cabo ou porta: o aviso aparece mesmo com o aparelho de volta.
+#[test]
+fn repeated_drops_warn_even_while_connected() {
+    for (connected, drops, warned) in [(true, 2, false), (true, 3, true), (false, 7, true)] {
+        let u = under_test();
+        {
+            let mut g = runtime::lock(&u.app.sh);
+            g.connected = connected;
+            g.recent_drops = drops;
+        }
+        let mut h = harness(u);
+        h.run();
+        let shown = h.query_by_label("Conexão instável.").is_some();
+        assert_eq!(shown, warned, "conectado={connected} quedas={drops}");
+        if warned {
+            h.get_by_label_contains(&format!("Caiu {drops} vezes"));
+        }
+    }
+}

@@ -646,6 +646,11 @@ const EN: &[(&str, &str)] = &[
         "Para compartilhar: os endereços e corpos dos webhooks, que costumam ter senhas, ficam de fora.",
         "For sharing: webhook addresses and bodies, which often hold passwords, are left out.",
     ),
+    ("Conexão instável.", "Unstable connection."),
+    (
+        "Caiu {} vezes em 5 min. Troque o cabo ou a porta USB (sem hub).",
+        "Dropped {} times in 5 min. Change the cable or USB port (no hub).",
+    ),
     ("O que fazer", "What to do"),
     ("Escolha o banco e o som", "Choose the bank and the sound"),
     ("Parar todos", "Stop all"),

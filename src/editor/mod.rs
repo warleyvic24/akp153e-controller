@@ -2,6 +2,7 @@
 mod action_kind;
 mod action_ui;
 mod app_icons;
+mod banner;
 mod bars;
 mod beautify;
 mod checks;

@@ -5,7 +5,7 @@ use crate::editor::action_ui::{PaneCtx, Targets};
 use crate::editor::panes::{action_pane, appearance_pane};
 use crate::editor::picker::apply_app;
 use crate::editor::theme::Palette;
-use crate::platform::{apps, shell};
+use crate::platform::apps;
 use crate::service::runtime;
 use crate::strings::{t, tf};
 use eframe::egui::{self, vec2, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke};
@@ -20,9 +20,6 @@ const PREVIEW_KEY: f32 = 72.0;
 const TAB_NAMES: [&str; 2] = ["Ação", "Aparência"];
 pub(crate) const TAB_ACTION: usize = 0;
 const MORE_MENU_WIDTH: f32 = 180.0;
-const BANNER_TINT: f32 = 0.10;
-const BANNER_STROKE_TINT: f32 = 0.45;
-const BANNER_ICON: f32 = 18.0;
 const LIVE_UNTESTABLE: &str = "Esta tecla só mostra informação; não há o que testar";
 
 /// Título do inspetor: o rótulo (numa linha só); sem ele, um nome curto do que a tecla faz (o
@@ -231,79 +228,6 @@ impl App {
             open = false;
         }
         self.picker.open = open;
-    }
-
-    /// Aviso acima do aparelho, da largura dele. Sem serviço, nada chega ao aparelho: o botão o
-    /// inicia em vez de pedir uma reconexão que ninguém atenderia.
-    pub(crate) fn offline_banner(
-        &self,
-        ui: &mut egui::Ui,
-        pal: &Palette,
-        service_running: bool,
-        width: f32,
-    ) {
-        let (title, body, button) = if service_running {
-            (
-                "Aparelho desconectado.",
-                "Suas alterações ficam salvas e vão ao aparelho ao reconectar.",
-                "Reconectar",
-            )
-        } else {
-            (
-                "Serviço parado.",
-                "Ele é quem fala com o aparelho; sem ele as teclas não respondem.",
-                "Iniciar serviço",
-            )
-        };
-        let icon = if service_running { "unplug" } else { "power" };
-        let action_icon = if service_running {
-            "refresh-cw"
-        } else {
-            "play"
-        };
-        ui.allocate_ui(egui::vec2(width, 0.0), |ui| {
-            Frame::NONE
-                .fill(theme::mix(pal.panel, pal.bad, BANNER_TINT))
-                .stroke(Stroke::new(
-                    1.0_f32,
-                    theme::mix(pal.line, pal.bad, BANNER_STROKE_TINT),
-                ))
-                .corner_radius(CornerRadius::from(tokens::radius::CARD))
-                .inner_margin(Margin::symmetric(14, 10))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let kind = widgets::ButtonKind::Secondary;
-                            if widgets::button(ui, Some(action_icon), button, kind, true, 0.0, pal)
-                                .clicked()
-                            {
-                                if service_running {
-                                    let _ = shell::send("reconnect");
-                                } else {
-                                    shell::start_service();
-                                }
-                            }
-                            ui.with_layout(
-                                egui::Layout::left_to_right(egui::Align::Center),
-                                |ui| {
-                                    let ink = theme::ensure_contrast(
-                                        pal.bad,
-                                        theme::mix(pal.panel, pal.bad, BANNER_TINT),
-                                        tokens::COMPONENT_MIN_CONTRAST,
-                                    );
-                                    widgets::icon(ui, icon, BANNER_ICON, ink);
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.label(RichText::new(t(title)).strong());
-                                        ui.label(t(body));
-                                    });
-                                },
-                            );
-                        });
-                    });
-                });
-        });
-        ui.add_space(tokens::space::SM + 2.0);
     }
 
     fn quick_actions(

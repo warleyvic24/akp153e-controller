@@ -219,10 +219,11 @@ fn dispatch(request: ControlRequest, ports: &Ports) -> ControlResponse {
             }
         }
         ControlRequest::Status => {
-            let sh = runtime::lock(state);
+            let mut sh = runtime::lock(state);
             ControlResponse::Status {
                 connected: sh.connected,
                 icon_px: sh.icon_px,
+                drops: sh.drops.recent(Instant::now()),
             }
         }
         ControlRequest::Health => {
@@ -412,7 +413,29 @@ mod tests {
             assert_eq!(json["resp"], "status");
             assert_eq!(json["connected"], connected);
             assert_eq!(json["icon_px"], 100);
+            assert_eq!(json["drops"], 0);
         }
+    }
+
+    /// Do evento do USB à resposta que o editor lê.
+    #[tokio::test]
+    async fn status_counts_the_drops_seen_by_the_service() {
+        let state = runtime::new_state(crate::config::schema::AppConfig::default(), 100);
+        let (events, rx) = std::sync::mpsc::channel();
+        let (tx, _frames) = std::sync::mpsc::channel();
+        let exec = crate::engine::actions::Executor::new(tokio::runtime::Handle::current());
+        runtime::spawn(state.clone(), tx, rx, exec);
+        for _ in 0..3 {
+            events.send(crate::usb::UsbEvent::Dropped).unwrap();
+            events.send(crate::usb::UsbEvent::Status(false)).unwrap();
+            events.send(crate::usb::UsbEvent::Status(true)).unwrap();
+        }
+        drop(events);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while std::sync::Arc::strong_count(&state) > 1 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(runtime::lock(&state).drops.recent(Instant::now()), 3);
     }
 
     #[test]

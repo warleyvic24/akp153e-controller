@@ -1,6 +1,6 @@
 //! Palco central: as abas de página, o aparelho desenhado com as teclas e os atalhos.
 use super::device_view;
-use super::{checks, is_blank, key_view, widgets, App};
+use super::{banner, checks, is_blank, key_view, widgets, App};
 use crate::config::schema::{ButtonAction, ButtonConfig};
 use crate::editor::action_ui::Targets;
 use crate::editor::theme::{self, Palette};
@@ -18,7 +18,7 @@ const HINT_CHROME: f32 = 48.0;
 const PAGE_TABS_HEIGHT: f32 = 40.0;
 // Título e três passos de uma linha, com margens; medido na tela (o antigo 120 cortava o fim).
 const GUIDE_HEIGHT: f32 = 210.0;
-const OFFLINE_BANNER_HEIGHT: f32 = 60.0;
+const BANNER_HEIGHT: f32 = 60.0;
 const BADGE_STROKE: f32 = 1.0;
 const BEZEL_INSET: f32 = 8.0;
 const SCREEN_RADIUS: f32 = 16.0;
@@ -369,10 +369,11 @@ impl App {
         accent: Color32,
     ) -> DeviceEvents {
         let page_blank = g.cfg.page().buttons.iter().all(is_blank);
-        let banner = if g.connected {
-            0.0
+        let warning = banner::warning(g);
+        let banner = if warning.is_some() {
+            BANNER_HEIGHT
         } else {
-            OFFLINE_BANNER_HEIGHT
+            0.0
         };
         let below = space::MD
             + if page_blank {
@@ -393,8 +394,8 @@ impl App {
         let device = layout.size;
         // Centraliza na vertical o bloco inteiro (aviso, páginas, aparelho e o que vem abaixo).
         ui.add_space(((ui.available_height() - above - device.y - below) / 2.0).max(0.0));
-        if !g.connected {
-            self.offline_banner(ui, pal, g.service_running, device.x);
+        if let Some(warning) = warning {
+            banner::show(ui, pal, &warning, device.x);
         }
         // As páginas pertencem ao aparelho: ficam coladas a ele, alinhadas à sua borda esquerda.
         let tabs = ui

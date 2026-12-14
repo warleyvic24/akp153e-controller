@@ -26,6 +26,10 @@ pub struct Shared {
     /// No editor: o serviço respondeu ao último `status`. Sem ele nada chega ao aparelho.
     pub service_running: bool,
     pub icon_px: u32,
+    /// No serviço: quedas recentes do USB.
+    pub drops: super::drops::Drops,
+    /// No editor: quantas quedas recentes o serviço contou.
+    pub recent_drops: u32,
     /// Mixer de volume aberto no aparelho; enquanto existir, ele substitui a página nas teclas.
     pub mixer: Option<MixerView>,
     /// No serviço: apps que ganharam o foco há pouco (o mais novo primeiro), para o editor sugerir.
@@ -38,6 +42,13 @@ pub struct Shared {
     pub live: Live,
 }
 
+impl Shared {
+    /// O aparelho caiu várias vezes há pouco: cabo, porta ou conector (contagem do serviço).
+    pub fn unstable(&self) -> bool {
+        self.recent_drops >= super::drops::UNSTABLE
+    }
+}
+
 pub type SharedState = Arc<Mutex<Shared>>;
 
 pub fn new_state(cfg: AppConfig, icon_px: u32) -> SharedState {
@@ -46,6 +57,8 @@ pub fn new_state(cfg: AppConfig, icon_px: u32) -> SharedState {
         connected: false,
         service_running: true,
         icon_px,
+        drops: super::drops::Drops::default(),
+        recent_drops: 0,
         mixer: None,
         recent_apps: Vec::new(),
         obs: crate::obs::ObsState::default(),
@@ -595,10 +608,12 @@ pub fn spawn_status_poll(state: SharedState) {
         let mut parts = reply.as_deref().unwrap_or("0").split_whitespace();
         let connected = parts.next() == Some("1");
         let icon_px = parts.next().and_then(|v| v.parse().ok());
+        let drops = parts.next().and_then(|v| v.parse().ok());
         {
             let mut sh = lock(&state);
             sh.connected = connected;
             sh.service_running = reply.is_some();
+            sh.recent_drops = drops.unwrap_or(0);
             if let Some(px) = icon_px {
                 sh.icon_px = px;
             }
@@ -692,6 +707,7 @@ pub fn spawn(state: SharedState, tx: Sender<UsbCmd>, rx: Receiver<UsbEvent>, exe
             let Some(event) = event else { continue };
             match event {
                 UsbEvent::Info { icon_px } => lock(&state).icon_px = icon_px,
+                UsbEvent::Dropped => lock(&state).drops.record(Instant::now()),
                 UsbEvent::Status(connected) => {
                     // Sem aparelho não chega a soltura da tecla que encerraria uma repetição.
                     hold = None;
