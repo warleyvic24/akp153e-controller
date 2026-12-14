@@ -149,6 +149,16 @@ fn obs(command: ObsCommand) -> Preset {
     }
 }
 
+/// O que a biblioteca oferece nesta máquina: as ações de sempre e, no Omarchy, as dele.
+pub fn available() -> Vec<Preset> {
+    let mut list = presets();
+    if crate::platform::omarchy::installed() {
+        list.extend(omarchy::presets());
+        in_order(&mut list);
+    }
+    list
+}
+
 pub fn presets() -> Vec<Preset> {
     let p = |category, label, icon, color, action| Preset {
         category,
@@ -342,20 +352,25 @@ pub fn presets() -> Vec<Preset> {
         .collect();
     #[cfg(windows)]
     let mut list = list;
-    // O mais usado num stream deck primeiro; atalhos de edição (Ctrl+C...) por último.
+    in_order(&mut list);
+    list
+}
+
+/// O mais usado num stream deck primeiro; atalhos de edição (Ctrl+C...) por último.
+fn in_order(list: &mut [Preset]) {
     list.sort_by_key(|p| {
         CATEGORY_ORDER
             .iter()
             .position(|c| *c == p.category)
             .unwrap_or(CATEGORY_ORDER.len())
     });
-    list
 }
 
 /// Ordem das seções da biblioteca (a ordenação é estável: dentro de cada uma, a da lista).
-const CATEGORY_ORDER: [&str; 9] = [
+const CATEGORY_ORDER: [&str; 10] = [
     "Mídia",
     "Aplicativos",
+    omarchy::CATEGORY,
     "Web",
     "OBS",
     "Navegação",
@@ -364,6 +379,8 @@ const CATEGORY_ORDER: [&str; 9] = [
     "Edição",
     "",
 ];
+
+mod omarchy;
 
 #[cfg(test)]
 mod tests {

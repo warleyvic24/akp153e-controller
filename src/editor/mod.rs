@@ -123,7 +123,7 @@ impl App {
             dirty_since: None,
             save_error: None,
             saver: saver::Saver::for_editor(),
-            presets: library::presets(),
+            presets: library::available(),
             history: history::History::new(),
             edited: false,
             applied_ui: None,

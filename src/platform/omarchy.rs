@@ -1,8 +1,16 @@
-//! Onde o Omarchy (Arch + Hyprland) guarda o tema ativo. Só lê arquivos; quem interpreta as cores
+//! Se o Omarchy (Arch + Hyprland) está instalado e onde guarda o tema ativo. Só lê arquivos; quem interpreta as cores
 //! é `editor::omarchy`. No Windows nada disto existe e `read_colors` devolve `None`.
 use std::path::{Path, PathBuf};
 
 const COLORS_FILE: &str = "colors.toml";
+
+/// O comando `omarchy` existe nesta máquina.
+pub fn installed() -> bool {
+    !cfg!(windows)
+        && std::env::var_os("PATH").is_some_and(|path| {
+            std::env::split_paths(&path).any(|dir| dir.join("omarchy").is_file())
+        })
+}
 
 /// O texto do `colors.toml` do tema ativo, se houver um.
 pub fn read_colors() -> Option<String> {

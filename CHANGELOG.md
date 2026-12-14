@@ -19,6 +19,7 @@ e este projeto adota [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 ### Adicionado
 - Atalhos com Home, End, PageUp, PageDown, Insert, F13 a F24 e símbolos, também no gravador
 - Opção "Com a tecla Super" nos atalhos
+- Omarchy: 20 ações prontas na biblioteca (áreas de trabalho, menu, terminal, tema, luz noturna, gravar tela...)
 - Clique duplo em qualquer tecla, ao lado de "Ao segurar"; o toque simples dessa tecla espera a janela
 
 ### Removido
@@ -28,6 +29,7 @@ e este projeto adota [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
 ### Alterado
 - Falha ao abrir um aparelho conectado (ex.: sem permissão) aparece no log
+- A grade de ações tem 19 tipos em vez de 24: as quatro de som ficam em "Som"; teclas já configuradas continuam iguais
 - O pacote Arch usa a versão do `Cargo.toml`
 
 ### Correção deste registro
