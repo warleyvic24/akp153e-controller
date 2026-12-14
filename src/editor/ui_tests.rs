@@ -243,3 +243,20 @@ fn recording_takes_symbols_navigation_keys_and_shifted_digits() {
         assert_eq!(keys.join("+"), expected);
     }
 }
+
+#[test]
+fn the_four_sound_actions_live_under_one_kind() {
+    let mut u = under_test();
+    let sound = ButtonAction::PlaySound {
+        path: String::new(),
+    };
+    runtime::lock(&u.app.sh).cfg.page_mut().buttons[0].action = sound;
+    u.app.selected = 0;
+    let mut h = harness(u);
+    h.run();
+    h.get_by_label("Parar todos").click();
+    h.run();
+    assert_eq!(first_key(&h), ButtonAction::StopAllSounds);
+    // O tipo continua "Som": a troca é entre os jeitos de usá-lo.
+    h.get_by_label("Tipo de ação: Som. Trocar");
+}

@@ -5,6 +5,7 @@
 //! editor é sempre a mesma que o serviço usa ao tocar.
 use super::action_ui::PaneCtx;
 use super::widgets::{self, ButtonKind};
+use crate::config::schema::ButtonAction;
 use crate::strings::{t, tf};
 use eframe::egui::{self, RichText};
 
@@ -17,6 +18,8 @@ const SOUND_EXTENSIONS: [&str; 5] = ["wav", "ogg", "oga", "flac", "mp3"];
 const SOUND_HINT: &str = "Arquivo WAV. Tocado sem esperar: a tecla responde na hora.";
 #[cfg(not(windows))]
 const SOUND_HINT: &str = "WAV, OGG, FLAC ou MP3, pelo pw-play (ou paplay). Tocado sem esperar.";
+const BANK_HINT: &str =
+    "Esta tecla só guarda a lista. Para tocar, use \"Som do banco\" em outra tecla.";
 const NO_BANKS_HINT: &str =
     "Nenhum banco de sons ainda: configure uma tecla \"Banco de sons\" e escolha-o aqui.";
 /// Largura do campo de caminho de cada som do banco.
@@ -37,8 +40,93 @@ fn pick_sound_file() -> Option<String> {
         .map(|f| f.display().to_string())
 }
 
+/// Os jeitos de usar som, na ordem em que aparecem no painel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SoundMode {
+    File,
+    FromBank,
+    Bank,
+    StopAll,
+}
+
+impl SoundMode {
+    const ALL: [Self; 4] = [Self::File, Self::FromBank, Self::Bank, Self::StopAll];
+
+    fn of(a: &ButtonAction) -> Self {
+        match a {
+            ButtonAction::PlaySoundBank { .. } => Self::FromBank,
+            ButtonAction::SoundBank { .. } => Self::Bank,
+            ButtonAction::StopAllSounds => Self::StopAll,
+            _ => Self::File,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::File => "Um arquivo",
+            Self::FromBank => "Som do banco",
+            Self::Bank => "Banco de sons",
+            Self::StopAll => "Parar todos",
+        }
+    }
+
+    fn default_action(self) -> ButtonAction {
+        match self {
+            Self::File => ButtonAction::PlaySound {
+                path: String::new(),
+            },
+            Self::FromBank => ButtonAction::PlaySoundBank {
+                bank: String::new(),
+                index: 0,
+                volume: 1.0,
+            },
+            Self::Bank => ButtonAction::SoundBank {
+                name: String::new(),
+                sounds: vec![],
+            },
+            Self::StopAll => ButtonAction::StopAllSounds,
+        }
+    }
+}
+
+/// Ação "Som": o que ela faz (tocar um arquivo, tocar do banco, guardar um banco, parar tudo) e os
+/// campos disso. `with_bank`: oferece guardar um banco, o que só vale na ação principal da tecla.
+pub(super) fn sound_editor(
+    ui: &mut egui::Ui,
+    cx: &PaneCtx,
+    a: &mut ButtonAction,
+    with_bank: bool,
+) -> bool {
+    let mut changed = false;
+    widgets::section(ui, "O que fazer", cx.pal);
+    ui.horizontal_wrapped(|ui| {
+        for mode in SoundMode::ALL {
+            let on = SoundMode::of(a) == mode;
+            if mode == SoundMode::Bank && !with_bank && !on {
+                continue;
+            }
+            if widgets::pill(ui, t(mode.label()), on, cx.accent, cx.pal).clicked() && !on {
+                *a = mode.default_action();
+                changed = true;
+            }
+        }
+    });
+    changed
+        | match a {
+            ButtonAction::PlaySound { path } => sound_file_editor(ui, cx, path),
+            ButtonAction::SoundBank { name, sounds } => bank_editor(ui, cx, name, sounds),
+            ButtonAction::PlaySoundBank {
+                bank,
+                index,
+                volume,
+            } => bank_sound_editor(ui, cx, bank, index, volume),
+            ButtonAction::StopAllSounds => stop_sounds_hint(ui, cx),
+            _ => false,
+        }
+}
+
 /// `PlaySound`: um arquivo, escolhido pelo seletor.
-pub(super) fn sound_file_editor(ui: &mut egui::Ui, cx: &PaneCtx, path: &mut String) -> bool {
+fn sound_file_editor(ui: &mut egui::Ui, cx: &PaneCtx, path: &mut String) -> bool {
     let mut changed = false;
     widgets::section(ui, "Arquivo de som", cx.pal);
     ui.horizontal(|ui| {
@@ -67,7 +155,7 @@ pub(super) fn sound_file_editor(ui: &mut egui::Ui, cx: &PaneCtx, path: &mut Stri
 }
 
 /// `SoundBank`: nome do banco e a lista de arquivos. Outro banco pode servir de ponto de partida.
-pub(super) fn bank_editor(
+fn bank_editor(
     ui: &mut egui::Ui,
     cx: &PaneCtx,
     name: &mut String,
@@ -136,6 +224,7 @@ pub(super) fn bank_editor(
         sounds.push(String::new());
         changed = true;
     }
+    ui.label(widgets::hint(t(BANK_HINT), cx.pal));
     ui.label(widgets::hint(t(SOUND_HINT), cx.pal));
     changed
 }
@@ -147,7 +236,7 @@ fn sound_label(index: usize, path: &str) -> String {
 }
 
 /// `PlaySoundBank`: banco, som dentro dele e volume.
-pub(super) fn bank_sound_editor(
+fn bank_sound_editor(
     ui: &mut egui::Ui,
     cx: &PaneCtx,
     bank: &mut String,
@@ -195,7 +284,7 @@ pub(super) fn bank_sound_editor(
 }
 
 /// `StopAllSounds`: sem campos, só a explicação.
-pub(super) fn stop_sounds_hint(ui: &mut egui::Ui, cx: &PaneCtx) -> bool {
+fn stop_sounds_hint(ui: &mut egui::Ui, cx: &PaneCtx) -> bool {
     widgets::section(ui, "Parar todos os sons", cx.pal);
     ui.label(widgets::hint(
         t("Mata todos os processos de som em execução"),
@@ -212,5 +301,12 @@ mod tests {
     fn sounds_are_listed_by_number_and_file_name() {
         assert_eq!(sound_label(0, "/sons/aplausos.ogg"), "Som 1: aplausos.ogg");
         assert_eq!(sound_label(2, ""), "Som 3: ");
+    }
+
+    #[test]
+    fn each_mode_round_trips_through_its_default_action() {
+        for mode in SoundMode::ALL {
+            assert_eq!(SoundMode::of(&mode.default_action()), mode);
+        }
     }
 }

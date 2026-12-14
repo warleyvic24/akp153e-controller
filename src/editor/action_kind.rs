@@ -30,14 +30,11 @@ pub(super) enum ActionKind {
     Obs,
     Sound,
     Delay,
-    SoundBank,
-    PlaySoundBank,
-    StopAllSounds,
 }
 
 impl ActionKind {
     /// Na grade de tipos, nesta ordem (a "Pausa" só existe dentro de uma multi-ação).
-    pub const PICKER: [Self; 22] = [
+    pub const PICKER: [Self; 19] = [
         Self::None,
         Self::Hotkey,
         Self::LaunchApp,
@@ -57,13 +54,10 @@ impl ActionKind {
         Self::Obs,
         Self::Sound,
         Self::Webhook,
-        Self::SoundBank,
-        Self::PlaySoundBank,
-        Self::StopAllSounds,
     ];
 
     /// O que pode ser passo de uma multi-ação (navegação não cabe: o serviço a ignora lá dentro).
-    pub const STEPS: [Self; 11] = [
+    pub const STEPS: [Self; 10] = [
         Self::Hotkey,
         Self::Sound,
         Self::Obs,
@@ -74,7 +68,6 @@ impl ActionKind {
         Self::Webhook,
         Self::Media,
         Self::Delay,
-        Self::PlaySoundBank,
     ];
 
     pub fn of(a: &ButtonAction) -> Self {
@@ -101,10 +94,10 @@ impl ActionKind {
             ButtonAction::Clock => Self::Clock,
             ButtonAction::Monitor { .. } => Self::Monitor,
             ButtonAction::Obs { .. } => Self::Obs,
-            ButtonAction::PlaySound { .. } => Self::Sound,
-            ButtonAction::SoundBank { .. } => Self::SoundBank,
-            ButtonAction::PlaySoundBank { .. } => Self::PlaySoundBank,
-            ButtonAction::StopAllSounds => Self::StopAllSounds,
+            ButtonAction::PlaySound { .. }
+            | ButtonAction::SoundBank { .. }
+            | ButtonAction::PlaySoundBank { .. }
+            | ButtonAction::StopAllSounds => Self::Sound,
         }
     }
 
@@ -131,9 +124,6 @@ impl ActionKind {
             Self::Obs => "OBS",
             Self::Sound => "Som",
             Self::Delay => "Pausa",
-            Self::SoundBank => "Banco de sons",
-            Self::PlaySoundBank => "Som do banco",
-            Self::StopAllSounds => "Parar todos",
         }
     }
 
@@ -158,9 +148,6 @@ impl ActionKind {
             Self::Obs => "lucide:clapperboard",
             Self::Sound => "lucide:audio-lines",
             Self::Delay => "lucide:hourglass",
-            Self::SoundBank => "lucide:database",
-            Self::PlaySoundBank => "lucide:circle-play",
-            Self::StopAllSounds => "lucide:circle-stop",
         }
     }
 
@@ -213,16 +200,6 @@ impl ActionKind {
                 command: ObsCommand::Record,
                 target: String::new(),
             },
-            Self::SoundBank => ButtonAction::SoundBank {
-                name: String::new(),
-                sounds: vec![],
-            },
-            Self::PlaySoundBank => ButtonAction::PlaySoundBank {
-                bank: String::new(),
-                index: 0,
-                volume: 1.0,
-            },
-            Self::StopAllSounds => ButtonAction::StopAllSounds,
         }
     }
 }

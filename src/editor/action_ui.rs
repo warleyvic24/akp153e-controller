@@ -212,14 +212,10 @@ pub fn action_editor(
         ButtonAction::RunCommand { command } => command_editor(ui, cx, command),
         ButtonAction::Brightness { delta } => brightness_editor(ui, cx, delta),
         ButtonAction::Obs { command, target } => super::obs_ui::obs_editor(ui, cx, command, target),
-        ButtonAction::PlaySound { path } => sound_ui::sound_file_editor(ui, cx, path),
-        ButtonAction::SoundBank { name, sounds } => sound_ui::bank_editor(ui, cx, name, sounds),
-        ButtonAction::PlaySoundBank {
-            bank,
-            index,
-            volume,
-        } => sound_ui::bank_sound_editor(ui, cx, bank, index, volume),
-        ButtonAction::StopAllSounds => sound_ui::stop_sounds_hint(ui, cx),
+        ButtonAction::PlaySound { .. }
+        | ButtonAction::SoundBank { .. }
+        | ButtonAction::PlaySoundBank { .. }
+        | ButtonAction::StopAllSounds => sound_ui::sound_editor(ui, cx, a, id == MAIN_ACTION_ID),
         ButtonAction::Monitor { metric } => super::monitor_ui::monitor_editor(ui, cx, metric),
         ButtonAction::Clock => {
             ui.label(widgets::hint(t(CLOCK_HINT), cx.pal));
@@ -321,13 +317,10 @@ fn step_editor(ui: &mut egui::Ui, cx: &PaneCtx, step: &mut ButtonAction) -> bool
         ButtonAction::Delay { ms } => delay_editor(ui, cx, ms),
         ButtonAction::RunCommand { command } => command_editor(ui, cx, command),
         ButtonAction::Obs { command, target } => super::obs_ui::obs_editor(ui, cx, command, target),
-        ButtonAction::PlaySound { path } => sound_ui::sound_file_editor(ui, cx, path),
-        ButtonAction::PlaySoundBank {
-            bank,
-            index,
-            volume,
-        } => sound_ui::bank_sound_editor(ui, cx, bank, index, volume),
-        ButtonAction::StopAllSounds => sound_ui::stop_sounds_hint(ui, cx),
+        ButtonAction::PlaySound { .. }
+        | ButtonAction::SoundBank { .. }
+        | ButtonAction::PlaySoundBank { .. }
+        | ButtonAction::StopAllSounds => sound_ui::sound_editor(ui, cx, step, false),
         _ => false,
     }
 }
