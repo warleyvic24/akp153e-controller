@@ -22,7 +22,8 @@ makepkg -sf --noconfirm
 pkg=$(ls -t keyforge-[0-9]*.pkg.tar.* | head -n 1)
 # Pacote do nome antigo: o `pacman -U --noconfirm` recusa o conflito (o `replaces` só vale para
 # repositórios), então ele sai antes. A config fica (está na pasta do usuário).
-if pacman -Q akp153e >/dev/null 2>&1; then
+# Nome exato: o `pacman -Q akp153e` também acha o keyforge, que declara `provides=akp153e`.
+if pacman -Qq | grep -qx akp153e; then
   sudo -n pacman -R --noconfirm akp153e
 fi
 sudo -n pacman -U --noconfirm "$pkg"
