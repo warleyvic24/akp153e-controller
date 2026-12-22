@@ -4,6 +4,10 @@ use super::*;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 
+/// Quadros até a tela assentar. As prévias das teclas chegam de outra thread: numa máquina lenta o
+/// padrão do egui_kittest (4) estoura.
+const MAX_STEPS: u64 = 60;
+
 struct Under {
     app: App,
     _rt: tokio::runtime::Runtime,
@@ -28,6 +32,7 @@ fn under_test() -> Under {
 fn harness(under: Under) -> Harness<'static, Under> {
     let mut fonts_ready = false;
     Harness::builder()
+        .with_max_steps(MAX_STEPS)
         .with_size(egui::vec2(1600.0, 1000.0))
         .build_ui_state(
             move |ui, u: &mut Under| {
@@ -351,6 +356,7 @@ fn the_four_sound_actions_live_under_one_kind() {
 /// Nada passa da borda do inspetor, nem no menor tamanho dele, com o conteúdo mais pesado.
 #[test]
 fn nothing_leaves_the_inspector_even_at_its_narrowest() {
+    use egui_kittest::kittest::NodeT;
     let long = "W".repeat(40);
     let command = ButtonAction::RunCommand {
         command: long.clone(),
@@ -375,6 +381,7 @@ fn nothing_leaves_the_inspector_even_at_its_narrowest() {
         u.app.gesture = gesture;
         let mut ready = false;
         let mut h = Harness::builder()
+            .with_max_steps(MAX_STEPS)
             .with_size(egui::vec2(WIDTH + 400.0, 1600.0))
             .build_ui_state(
                 move |ui, u: &mut Under| {
@@ -398,18 +405,19 @@ fn nothing_leaves_the_inspector_even_at_its_narrowest() {
         // Janela com 8 de margem do egui_kittest e 14 do painel.
         let right = WIDTH + 400.0 - 8.0 - 14.0;
         let left = WIDTH + 400.0 - 8.0 - WIDTH + 14.0;
-        for name in ["Testar", "Mais ações da tecla", "Limpar imagem", "Escolher"] {
-            let r = h.get_by_label(name).rect();
-            assert!(
-                r.right() <= right + 1.0,
-                "{gesture:?}: {name} {r:?} > {right}"
-            );
-            assert!(r.left() >= left - 1.0, "{gesture:?}: {name} {r:?} < {left}");
+        let mut outside = Vec::new();
+        for n in h.query_all_by(|n| n.label().is_some() && n.raw_bounds().is_some()) {
+            let (name, r) = (n.accesskit_node().label().unwrap_or_default(), n.rect());
+            let panel = n.accesskit_node().role() == egui::accesskit::Role::Complementary;
+            if !panel && (r.right() > right + 1.0 || r.left() < left - 1.0) {
+                outside.push(format!("{name}: {} a {}", r.left(), r.right()));
+            }
         }
-        for fold in ["Ícone e imagem", "Dois estados"] {
-            let r = h.get_by_label_contains(fold).rect();
-            assert!(r.right() <= right + 1.0, "{gesture:?}: {fold} {r:?}");
-        }
+        assert!(
+            outside.is_empty(),
+            "{gesture:?}, fora de {left} a {right}:\n{}",
+            outside.join("\n")
+        );
     }
 }
 

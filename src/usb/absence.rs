@@ -115,8 +115,9 @@ mod tests {
             std::fs::write(dir.join("idVendor"), format!("{vid}\n")).unwrap();
             std::fs::write(dir.join("idProduct"), format!("{pid}\n")).unwrap();
         }
-        // Interface sem idVendor, como as de verdade.
-        std::fs::create_dir_all(root.join("1-3:1.0")).unwrap();
+        // Interface sem idVendor, como as de verdade ("1-3:1.0"; o Windows não aceita ":" no nome).
+        let interface = if cfg!(windows) { "1-3_1.0" } else { "1-3:1.0" };
+        std::fs::create_dir_all(root.join(interface)).unwrap();
         root
     }
 

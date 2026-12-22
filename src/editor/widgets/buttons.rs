@@ -246,6 +246,9 @@ pub fn button(
     }
 }
 
+/// Respiro lateral de um item de largura fixa.
+const SEGMENT_PAD_X: f32 = 2.0;
+
 /// Item de controle segmentado (abas do inspetor, páginas): o ativo ganha uma superfície elevada
 /// com filete. `width` 0 = só o necessário para o texto.
 pub fn segment(ui: &mut Ui, text: &str, on: bool, width: f32, pal: &Palette) -> Response {
@@ -267,13 +270,21 @@ pub fn segment(ui: &mut Ui, text: &str, on: bool, width: f32, pal: &Palette) -> 
     } else {
         (Color32::TRANSPARENT, Stroke::NONE)
     };
-    let r = ui.add(
-        egui::Button::new(label)
-            .fill(fill)
-            .stroke(stroke)
-            .corner_radius(CornerRadius::from(SEGMENT_RADIUS))
-            .min_size(vec2(width, TARGET_MIN + 2.0)),
-    );
+    let button = egui::Button::new(label)
+        .fill(fill)
+        .stroke(stroke)
+        .corner_radius(CornerRadius::from(SEGMENT_RADIUS))
+        .min_size(vec2(width, TARGET_MIN + 2.0));
+    let r = if width > 0.0 {
+        // Largura já decidida por quem chama: o respiro padrão a estouraria com uma fonte larga.
+        ui.scope(|ui| {
+            ui.spacing_mut().button_padding.x = SEGMENT_PAD_X;
+            ui.add(button.truncate())
+        })
+        .inner
+    } else {
+        ui.add(button)
+    };
     if !on {
         hover_veil(ui, &r, SEGMENT_RADIUS, pal);
     }

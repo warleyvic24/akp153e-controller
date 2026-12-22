@@ -229,6 +229,9 @@ pub fn combo_box(
     resp
 }
 
+/// Menor coluna de texto de uma caixa de seleção antes de quebrar a linha.
+const CHECK_LABEL_MIN: f32 = 80.0;
+
 /// Caixa de seleção (checkbox): quadrado com borda de controle; marcada, preenchida no destaque
 /// com o "check" do Lucide. Todo o rótulo é clicável e o alvo nunca fica abaixo de `TARGET_MIN`.
 pub fn checkbox(ui: &mut Ui, checked: &mut bool, label: &str) -> Response {
@@ -236,10 +239,13 @@ pub fn checkbox(ui: &mut Ui, checked: &mut bool, label: &str) -> Response {
     let visuals = ui.visuals().clone();
     let accent = visuals.selection.bg_fill;
     let font = FontId::proportional(text::BODY);
+    // Quebra a linha no que cabe: sem isso, um rótulo comprido alargava o painel estreito.
+    let text_left = CHECK_BOX + space::SM + 2.0;
+    let wrap = (ui.available_width() - text_left).max(CHECK_LABEL_MIN);
     let galley = ui
         .painter()
-        .layout_no_wrap(label.to_string(), font, Color32::PLACEHOLDER);
-    let width = CHECK_BOX + space::SM + 2.0 + galley.size().x;
+        .layout(label.to_string(), font, Color32::PLACEHOLDER, wrap);
+    let width = text_left + galley.size().x;
     let (rect, mut resp) =
         ui.allocate_exact_size(vec2(width, TARGET_MIN.max(galley.size().y)), Sense::click());
     if resp.clicked() {
