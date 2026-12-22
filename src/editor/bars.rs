@@ -1,15 +1,15 @@
-//! Barra do topo do editor: estado, gravação, perfis, páginas, desfazer/refazer e menus.
-use super::{settings, theme, widgets, App};
+//! Barra do topo do editor (marca, perfil, estado, desfazer/refazer, menus) e abas de página.
+use super::{widgets, App};
 use crate::editor::theme::Palette;
-use crate::editor::tokens::text::TITLE;
 use crate::platform::shell;
 use crate::service::runtime;
 use crate::strings::{display_name, t, tf};
-use eframe::egui::{self, Align, Color32, Frame, Layout, Margin, RichText, Sense};
+use eframe::egui::{self, Align, Color32, Frame, Layout, Margin, Sense};
 
 const CONN_POPUP_WIDTH: f32 = 220.0;
-const WORDMARK_GAP: f32 = 6.0;
-const RENAME_WIDTH: f32 = 120.0;
+const BAR_GAP: f32 = 8.0;
+const MANAGE_MENU_WIDTH: f32 = 260.0;
+const PAGE_MENU_WIDTH: f32 = 220.0;
 
 /// Página em renomeação direto na barra (duplo clique ou "Renomear" no menu de contexto).
 pub(crate) struct Rename {
@@ -38,165 +38,238 @@ fn menu_field(
 ) -> egui::Response {
     ui.scope(|ui| {
         ui.visuals_mut().widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, pal.control);
-        ui.text_edit_singleline(text).labelled_by(label)
+        widgets::text_field(ui, text, "", pal, false).labelled_by(label)
     })
     .inner
 }
 
 impl App {
-    /// Uma linha só: marca, estado e páginas à esquerda (quebram se faltar espaço); desfazer,
-    /// refazer e menus à direita. Antes eram duas linhas e um rodapé, tirando altura das teclas.
+    /// Barra fina: marca e perfil à esquerda; estado, desfazer/refazer, menus e preferências à
+    /// direita. As páginas ficam no palco, coladas ao aparelho (ver `page_tabs`).
     pub(crate) fn top_bar(
         &mut self,
-        ctx: &egui::Context,
+        root: &mut egui::Ui,
         g: &mut runtime::Shared,
         (pal, accent): (&Palette, Color32),
-        undo: &mut bool,
-        redo: &mut bool,
+        (undo, redo): (&mut bool, &mut bool),
+        panels: super::layout::Panels,
     ) {
-        let frame = Frame::none()
+        let frame = Frame::NONE
             .fill(pal.panel)
-            .inner_margin(Margin::symmetric(18.0, 10.0));
-        egui::TopBottomPanel::top("top")
-            .frame(frame)
-            .show(ctx, |ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    self.manage_menu(ui, g, pal);
-                    if ui.button(t("Preferências")).clicked() {
-                        self.open_settings();
+            .stroke(egui::Stroke::new(1.0_f32, pal.line))
+            .inner_margin(Margin::symmetric(16, 10));
+        let shown = egui::Panel::top("top").frame(frame).show(root, |ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if widgets::icon_button(ui, "settings", "Preferências", true, pal).clicked() {
+                    self.open_settings();
+                }
+                super::stage::shortcuts_button(ui, pal);
+                ui.add_space(BAR_GAP);
+                self.undo_redo(ui, undo, redo, pal);
+                ui.add_space(BAR_GAP);
+                self.sync_chip(ui, g, pal);
+                let left = Layout::left_to_right(Align::Center);
+                ui.with_layout(left, |ui| {
+                    // Janela estreita: o botão "Ações" abre a biblioteca no lugar do inspetor.
+                    if panels.compact
+                        && widgets::pill(ui, "Ações", self.library_open, accent, pal).clicked()
+                    {
+                        self.library_open = !self.library_open;
                     }
-                    ui.add_space(WORDMARK_GAP);
-                    self.undo_redo(ui, undo, redo);
-                    let left = Layout::left_to_right(Align::Center).with_main_wrap(true);
-                    ui.with_layout(left, |ui| {
-                        ui.label(
-                            RichText::new(t("AKP153E"))
-                                .font(theme::display_font(TITLE))
-                                .strong(),
-                        );
-                        ui.add_space(WORDMARK_GAP);
-                        self.connection_chip(ui, g, pal);
-                        self.save_chip(ui, pal);
-                        ui.add_space(WORDMARK_GAP);
-                        self.profile_and_pages(ui, g, pal, accent);
-                    });
+                    widgets::brand_mark(ui, accent);
+                    self.profile_combo(ui, g, pal);
+                    self.manage_menu(ui, g, pal);
                 });
             });
+        });
+        let ctx = shown.response.ctx.clone();
+        widgets::landmark(
+            &ctx,
+            shown.response.id,
+            egui::accesskit::Role::Banner,
+            "Keyforge",
+        );
     }
 
-    /// Botões em ordem visual Desfazer, Refazer (o layout à direita os desenha ao contrário).
-    fn undo_redo(&self, ui: &mut egui::Ui, undo: &mut bool, redo: &mut bool) {
-        *redo |= ui
-            .add_enabled(self.history.can_redo(), egui::Button::new(t("Refazer")))
-            .on_hover_text(t("Ctrl+Shift+Z"))
-            .clicked();
-        *undo |= ui
-            .add_enabled(self.history.can_undo(), egui::Button::new(t("Desfazer")))
-            .on_hover_text(t("Ctrl+Z"))
-            .clicked();
+    /// Ícones em ordem visual Desfazer, Refazer (o layout à direita os desenha ao contrário).
+    fn undo_redo(&self, ui: &mut egui::Ui, undo: &mut bool, redo: &mut bool, pal: &Palette) {
+        *redo |= widgets::icon_button(
+            ui,
+            "redo",
+            "Refazer (Ctrl+Shift+Z)",
+            self.history.can_redo(),
+            pal,
+        )
+        .clicked();
+        *undo |= widgets::icon_button(
+            ui,
+            "undo",
+            "Desfazer (Ctrl+Z)",
+            self.history.can_undo(),
+            pal,
+        )
+        .clicked();
     }
 
-    /// Estado da gravação, ao lado do estado da conexão.
-    fn save_chip(&self, ui: &mut egui::Ui, pal: &Palette) {
-        if let Some(err) = &self.save_error {
-            widgets::status_chip(ui, "Falha ao salvar", pal.bad)
-                .on_hover_text(format!("{err}\n{}", t("Nova tentativa em instantes.")));
-        } else if self.dirty {
-            widgets::status_chip(ui, "Salvando…", pal.muted);
+    /// Um selo só responde "o aparelho mostra o que estou vendo?": junta o serviço, o cabo e a
+    /// gravação (que é automática: "salvo" só seria ruído). Ao clicar, reconectar.
+    fn sync_chip(&mut self, ui: &mut egui::Ui, g: &runtime::Shared, pal: &Palette) {
+        let (label, color) = if !g.service_running {
+            ("Serviço parado", pal.bad)
+        } else if !g.connected {
+            ("Desconectado", pal.bad)
+        } else if self.save_error.is_some() {
+            ("Falha ao salvar", pal.bad)
+        } else if self.unsaved() {
+            ("Enviando…", pal.muted)
         } else {
-            widgets::status_chip(ui, "Salvo", pal.ok);
-        }
-    }
-
-    /// Chip de conexão; ao clicar, abre um menu com reconectar e a pasta de logs.
-    fn connection_chip(&mut self, ui: &mut egui::Ui, g: &runtime::Shared, pal: &Palette) {
-        let (label, color) = if g.connected {
-            ("CONECTADO", pal.ok)
-        } else {
-            ("DESCONECTADO", pal.bad)
+            ("No aparelho", pal.ok)
         };
         let chip = widgets::status_chip(ui, label, color);
         let resp = ui
-            .interact(chip.rect, ui.id().with("conn_chip"), Sense::click())
+            .interact(chip.rect, ui.scope_id().with("conn_chip"), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
-        widgets::name(&resp, "Estado da conexão");
-        let popup = ui.id().with("conn_popup");
+        widgets::name(&resp, "Estado do aparelho");
+        let popup = ui.scope_id().with("conn_popup");
         if resp.clicked() {
-            ui.memory_mut(|m| m.toggle_popup(popup));
+            egui::Popup::toggle_id(ui.ctx(), popup);
         }
         let close = egui::PopupCloseBehavior::CloseOnClickOutside;
-        egui::popup_below_widget(ui, popup, &resp, close, |ui| {
-            ui.set_min_width(CONN_POPUP_WIDTH);
-            let msg = if g.connected {
-                t("Aparelho conectado.")
-            } else {
-                t("Aparelho não encontrado. Confira o cabo USB.")
-            };
-            ui.label(msg);
-            if ui.button(t("Reconectar")).clicked() {
-                let _ = shell::send("reconnect");
+        egui::Popup::from_response(&resp)
+            .id(popup)
+            .open_memory(None)
+            .close_behavior(close)
+            .show(|ui| {
+                ui.set_min_width(CONN_POPUP_WIDTH);
+                if let Some(err) = &self.save_error {
+                    ui.label(format!("{err}\n{}", t("Nova tentativa em instantes.")));
+                }
+                let msg = if !g.service_running {
+                    t("O serviço em segundo plano não está rodando.")
+                } else if g.connected {
+                    t("Aparelho conectado.")
+                } else {
+                    t("Aparelho não encontrado. Confira o cabo USB.")
+                };
+                ui.label(msg);
+                if !g.service_running {
+                    if widgets::menu_entry(
+                        ui,
+                        Some("power"),
+                        "Iniciar serviço",
+                        "",
+                        true,
+                        false,
+                        pal,
+                    )
+                    .clicked()
+                    {
+                        shell::start_service();
+                    }
+                } else if widgets::menu_entry(
+                    ui,
+                    Some("refresh-cw"),
+                    "Reconectar",
+                    "",
+                    true,
+                    false,
+                    pal,
+                )
+                .clicked()
+                {
+                    let _ = shell::send("reconnect");
+                }
+            });
+    }
+
+    fn profile_combo(&mut self, ui: &mut egui::Ui, g: &mut runtime::Shared, pal: &Palette) {
+        let prof = g.cfg.active_profile;
+        let names: Vec<String> = g
+            .cfg
+            .profiles
+            .iter()
+            .map(|p| display_name(&p.name))
+            .collect();
+        let selected_name = display_name(&g.cfg.profiles[prof].name);
+        let mut selected = selected_name.clone();
+        widgets::combo_box(
+            ui,
+            "profile",
+            "Perfil",
+            &mut selected,
+            &names.iter().map(|s| s.as_str()).collect::<Vec<&str>>(),
+            pal,
+        );
+        let new_prof = names.iter().position(|n| n == &selected).unwrap_or(prof);
+        if new_prof != prof {
+            g.cfg.active_profile = new_prof;
+            self.selected = 0;
+            self.touch_nav();
+        }
+    }
+
+    /// Abas de página em controle segmentado, acima do aparelho. Duplo clique renomeia;
+    /// clique direito abre mover/excluir.
+    pub(crate) fn page_tabs(&mut self, ui: &mut egui::Ui, g: &mut runtime::Shared, pal: &Palette) {
+        let prof = g.cfg.active_profile;
+        widgets::segmented(ui, pal, |ui| {
+            let pages = g.cfg.profiles[prof].pages.len();
+            for i in 0..pages {
+                if self.rename.as_ref().is_some_and(|r| r.page == i) {
+                    self.rename_editor(ui, g, prof, pal);
+                    continue;
+                }
+                let page = &g.cfg.profiles[prof].pages[i];
+                let active = g.cfg.profiles[prof].active_page == i;
+                // Pasta não é aba: aparece só enquanto está aberta, marcada como pasta.
+                if page.folder && !active {
+                    continue;
+                }
+                let plain = display_name(&page.name);
+                let name = if page.folder {
+                    tf("Pasta: {}", &[&plain])
+                } else {
+                    plain.clone()
+                };
+                let resp = widgets::segment(ui, &name, active, 0.0, pal);
+                if resp.clicked() {
+                    g.cfg.profiles[prof].active_page = i;
+                    self.selected = 0;
+                    self.touch_nav();
+                }
+                if resp.double_clicked() {
+                    self.rename = Some(Rename::new(i, &plain));
+                }
+                resp.on_hover_text(t("Duplo clique renomeia · clique direito abre o menu"))
+                    .context_menu(|ui| self.page_menu(ui, g, prof, i, pal));
             }
-            if ui.button(t("Abrir pasta de logs")).clicked() {
-                settings::open_log_folder();
+            // O mesmo menu do clique direito, à vista e ao alcance do teclado.
+            let more = widgets::icon_button(ui, "more", "Opções da página", true, pal);
+            egui::Popup::menu(&more).show(|ui| {
+                ui.set_min_width(PAGE_MENU_WIDTH);
+                let active = g.cfg.profiles[prof].active_page;
+                self.page_menu(ui, g, prof, active, pal);
+            });
+            let add = widgets::icon_button(ui, "plus", "Nova página", true, pal);
+            if add.clicked() {
+                g.cfg.profiles[prof].add_page(&tf("Página {}", &[&(pages + 1)]));
+                self.touch();
             }
         });
     }
 
-    pub(crate) fn profile_and_pages(
+    /// Campo no lugar da pílula: Enter ou perder o foco confirma, Esc cancela.
+    fn rename_editor(
         &mut self,
         ui: &mut egui::Ui,
         g: &mut runtime::Shared,
+        prof: usize,
         pal: &Palette,
-        accent: Color32,
     ) {
-        let mut prof = g.cfg.active_profile;
-        let combo = egui::ComboBox::from_id_salt("prof")
-            .selected_text(display_name(&g.cfg.profiles[prof].name))
-            .show_ui(ui, |ui| {
-                for (i, p) in g.cfg.profiles.iter().enumerate() {
-                    ui.selectable_value(&mut prof, i, display_name(&p.name));
-                }
-            });
-        widgets::name(&combo.response, "Perfil");
-        if prof != g.cfg.active_profile {
-            g.cfg.active_profile = prof;
-            self.selected = 0;
-            self.touch_nav();
-        }
-        let pages = g.cfg.profiles[prof].pages.len();
-        for i in 0..pages {
-            if self.rename.as_ref().is_some_and(|r| r.page == i) {
-                self.rename_editor(ui, g, prof);
-                continue;
-            }
-            let name = display_name(&g.cfg.profiles[prof].pages[i].name);
-            let active = g.cfg.profiles[prof].active_page == i;
-            let resp = widgets::pill(ui, &name, active, accent, pal);
-            if resp.clicked() {
-                g.cfg.profiles[prof].active_page = i;
-                self.selected = 0;
-                self.touch_nav();
-            }
-            if resp.double_clicked() {
-                self.rename = Some(Rename::new(i, &name));
-            }
-            resp.on_hover_text(t("Duplo clique renomeia · clique direito abre o menu"))
-                .context_menu(|ui| self.page_menu(ui, g, prof, i, &name, pal));
-        }
-        let add = widgets::pill(ui, "+", false, accent, pal);
-        widgets::name(&add, "Nova página");
-        if add.on_hover_text(t("Nova página")).clicked() {
-            g.cfg.profiles[prof].add_page(&tf("Página {}", &[&(pages + 1)]));
-            self.touch();
-        }
-    }
-
-    /// Campo no lugar da pílula: Enter ou perder o foco confirma, Esc cancela.
-    fn rename_editor(&mut self, ui: &mut egui::Ui, g: &mut runtime::Shared, prof: usize) {
         let Some(r) = self.rename.as_mut() else {
             return;
         };
-        let edit = ui.add(egui::TextEdit::singleline(&mut r.buf).desired_width(RENAME_WIDTH));
+        let edit = widgets::text_field(ui, &mut r.buf, "", pal, false);
         widgets::name(&edit, "Novo nome da página");
         if !r.focused {
             edit.request_focus();
@@ -217,48 +290,68 @@ impl App {
         }
     }
 
-    /// Mover e excluir a página `index`; compartilhado pelo menu de contexto e pelo "Gerenciar".
-    fn page_actions(
-        &mut self,
-        ui: &mut egui::Ui,
-        g: &mut runtime::Shared,
-        prof: usize,
-        index: usize,
-        pal: &Palette,
-    ) {
-        for (label, delta) in [("Mover para a esquerda", -1), ("Mover para a direita", 1)] {
-            if ui.button(t(label)).clicked() {
-                if g.cfg.profiles[prof].move_page(index, delta).is_some() {
-                    self.touch_nav();
-                }
-                ui.close_menu();
-            }
-        }
-        let delete = ui.button(RichText::new(t("Excluir página")).color(pal.bad));
-        if delete.clicked() {
-            if g.cfg.profiles[prof].remove_page(index) {
-                self.selected = 0;
-                self.touch_nav();
-                self.toasts.push(t("Página excluída"), Some("Desfazer"));
-            }
-            ui.close_menu();
-        }
-    }
-
+    /// Renomear, duplicar, organizar cores, mover e excluir a página `index`: menu do "⋯" e do
+    /// clique direito. O que não teria efeito (mover a da ponta, excluir a única) aparece desligado.
     fn page_menu(
         &mut self,
         ui: &mut egui::Ui,
         g: &mut runtime::Shared,
         prof: usize,
         index: usize,
-        name: &str,
         pal: &Palette,
     ) {
-        if ui.button(t("Renomear")).clicked() {
-            self.rename = Some(Rename::new(index, name));
-            ui.close_menu();
+        let profile = &mut g.cfg.profiles[prof];
+        let name = display_name(&profile.pages[index].name);
+        if widgets::menu_entry(ui, Some("pencil"), "Renomear", "", true, false, pal).clicked() {
+            self.rename = Some(Rename::new(index, &name));
+            ui.close();
         }
-        self.page_actions(ui, g, prof, index, pal);
+        if widgets::menu_entry(ui, Some("copy"), "Duplicar página", "", true, false, pal).clicked()
+        {
+            profile.duplicate_page(index, &tf("{} (cópia)", &[&name]));
+            self.selected = 0;
+            self.touch_nav();
+            ui.close();
+            return;
+        }
+        // Age na página ativa: no clique direito de outra aba não apareceria a página certa.
+        let active = profile.active_page == index;
+        if active
+            && widgets::menu_entry(
+                ui,
+                Some("wand-sparkles"),
+                "Organizar cores",
+                "",
+                true,
+                false,
+                pal,
+            )
+            .clicked()
+        {
+            self.beautify_page(g);
+            ui.close();
+            return;
+        }
+        for (icon, label, delta) in [
+            ("arrow-left", "Mover para a esquerda", -1),
+            ("arrow-right", "Mover para a direita", 1),
+        ] {
+            let can = profile.page_neighbor(index, delta).is_some();
+            if widgets::menu_entry(ui, Some(icon), label, "", can, false, pal).clicked() && can {
+                profile.move_page(index, delta);
+                self.touch_nav();
+                ui.close();
+                return;
+            }
+        }
+        let can = profile.can_remove_page(index);
+        let delete = widgets::menu_entry(ui, Some("trash"), "Excluir página", "", can, true, pal);
+        if delete.clicked() && profile.remove_page(index) {
+            self.selected = 0;
+            self.touch_nav();
+            self.toasts.push(t("Página excluída"), Some("Desfazer"));
+            ui.close();
+        }
     }
 
     pub(crate) fn manage_menu(
@@ -267,16 +360,10 @@ impl App {
         g: &mut runtime::Shared,
         pal: &Palette,
     ) {
-        ui.menu_button(t("Gerenciar"), |ui| {
+        let open = widgets::icon_button(ui, "more", "Opções do perfil", true, pal);
+        egui::Popup::menu(&open).show(|ui| {
+            ui.set_min_width(MANAGE_MENU_WIDTH);
             let prof = g.cfg.active_profile;
-            let index = g.cfg.profiles[prof].active_page;
-            let page_label = ui.label(t("Nome da página")).id;
-            let page_name = &mut g.cfg.profiles[prof].pages[index].name;
-            if menu_field(ui, page_name, page_label, pal).changed() {
-                self.touch();
-            }
-            self.page_actions(ui, g, prof, index, pal);
-            ui.separator();
             self.profile_items(ui, g, prof, pal);
         });
     }
@@ -292,20 +379,34 @@ impl App {
         if menu_field(ui, &mut g.cfg.profiles[prof].name, profile_label, pal).changed() {
             self.touch();
         }
-        if ui.button(t("Novo perfil")).clicked() {
+        self.auto_app_items(ui, g, prof, pal);
+        ui.separator();
+        if widgets::menu_entry(ui, Some("user-plus"), "Novo perfil", "", true, false, pal).clicked()
+        {
             let name = tf("Perfil {}", &[&(g.cfg.profiles.len() + 1)]);
             g.cfg.add_profile(&name);
             self.touch();
-            ui.close_menu();
+            ui.close();
         }
-        let delete = ui.button(RichText::new(t("Excluir perfil")).color(pal.bad));
+        if widgets::menu_entry(ui, Some("copy"), "Duplicar perfil", "", true, false, pal).clicked()
+        {
+            let name = display_name(&g.cfg.profiles[prof].name);
+            g.cfg.duplicate_profile(prof, &tf("{} (cópia)", &[&name]));
+            self.selected = 0;
+            self.touch_nav();
+            ui.close();
+            return;
+        }
+        self.profile_file_items(ui, g, prof, pal);
+        let can = g.cfg.profiles.len() > 1;
+        let delete = widgets::menu_entry(ui, Some("trash"), "Excluir perfil", "", can, true, pal);
         if delete.clicked() {
             if g.cfg.remove_profile(prof) {
                 self.selected = 0;
                 self.touch_nav();
                 self.toasts.push(t("Perfil excluído"), Some("Desfazer"));
             }
-            ui.close_menu();
+            ui.close();
         }
     }
 }

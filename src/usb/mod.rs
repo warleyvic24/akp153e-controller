@@ -1,19 +1,29 @@
-//! Transporte HID do AKP153E (interface vendor-specific, usage page 0xFFA0).
-//! Relatórios de 513 bytes (report id 0x00 + 512), comandos com prefixo "CRT", imagens JPEG 85x85.
+//! Transporte HID da família AJAZZ/Mirabox (interface vendor-specific, usage page 0xFFA0): comandos
+//! com prefixo "CRT", imagens JPEG. O que muda de um modelo para outro (ids, pacote, tamanho da
+//! imagem, ordem das teclas, tela lateral) vem do arquivo do aparelho (`crate::device`).
+use crate::device::DeviceModel;
+use crate::error::UsbError;
+mod absence;
+mod driver;
+pub use absence::Absence;
+use driver::{Driver, DriverResult};
 use hidapi::{HidApi, HidDevice, HidError};
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
-pub const IDS: [(u16, u16); 3] = [(0x0300, 0x3010), (0x33C3, 0x6677), (0x6602, 0x1001)];
+/// Lado da imagem até o aparelho dizer o dele (`UsbEvent::Info`).
 pub const ICON_SIZE: usize = 85;
-const V3_ICON_PX: u32 = 100; // calibração no aparelho: 95 e 100 mostram as 4 bordas e a régua inteiras; acima de ~104 corta
 const USAGE_PAGE: u16 = 0xFFA0;
 const MAX_PAYLOAD: usize = 1024;
 const HOLD_WATCHDOG: Duration = Duration::from_secs(5);
 const CMD_OFFSET: usize = 6;
 const READ_TIMEOUT_MS: i32 = 50;
 const KEEPALIVE: Duration = Duration::from_secs(10);
+/// Espera antes da segunda tentativa de abrir o aparelho; dobra a cada falha.
+const FIRST_BACKOFF: Duration = Duration::from_millis(500);
+/// Maior espera entre tentativas de abrir o aparelho.
+const MAX_BACKOFF: Duration = Duration::from_secs(8);
 pub const DEFAULT_BRIGHTNESS: u8 = 100;
 pub const MAX_BRIGHTNESS: u8 = 100;
 /// Brilho a usar na próxima (re)inicialização do aparelho; o editor o muda pela config (`reload`).
@@ -31,25 +41,29 @@ fn brightness_command(payload: usize, level: u8) -> Vec<u8> {
     )
 }
 const CLEAR_ALL_KEYS: u8 = 0xFF;
-const DEVICE_COLS: usize = 6;
-const UI_COLS: usize = 5;
 const ACK_KEY_OFFSET: usize = 9;
 const STATE_OFFSET: usize = 10;
-const OPENDECK_TO_DEVICE: [u8; 18] = [12, 9, 6, 3, 0, 15, 13, 10, 7, 4, 1, 16, 14, 11, 8, 5, 2, 17];
-const DEVICE_TO_OPENDECK: [u8; 18] = [4, 10, 16, 3, 9, 15, 2, 8, 14, 1, 7, 13, 0, 6, 12, 5, 11, 17];
 
-/// Parâmetros de protocolo por modelo (v1: 512 bytes, só aperto; v3: soltura reportada).
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// O modelo aberto e o tamanho de pacote que ele aceitou.
+#[derive(Clone, Copy, PartialEq)]
 struct Profile {
     payload: usize,
     both_states: bool,
     icon_px: u32,
+    model: &'static DeviceModel,
 }
 
-/// Perfis candidatos para o modelo, em ordem de preferência (v3: pacote de 1024 com recuo para 512).
+impl std::fmt::Debug for Profile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} (pacote {})", self.model.id, self.payload)
+    }
+}
+
+/// Perfis candidatos para o modelo, em ordem de preferência (ex.: 1024 com recuo para 512).
 fn profile_candidates(vid: u16, pid: u16) -> Vec<Profile> {
-    let v3 = (vid, pid) == (0x0300, 0x3010);
-    let icon_px = if v3 { V3_ICON_PX } else { ICON_SIZE as u32 };
+    let Some(model) = crate::device::find(vid, pid) else {
+        return Vec::new();
+    };
     // AKP_PACKET=512|1024 força um tamanho de pacote sem recompilar.
     let forced = std::env::var("AKP_PACKET")
         .ok()
@@ -57,15 +71,15 @@ fn profile_candidates(vid: u16, pid: u16) -> Vec<Profile> {
         .filter(|n| [512, 1024].contains(n));
     let payloads = match forced {
         Some(n) => vec![n],
-        None if v3 => vec![1024, 512],
-        None => vec![512],
+        None => model.protocol.packets.clone(),
     };
     payloads
         .into_iter()
         .map(|payload| Profile {
             payload,
-            both_states: v3,
-            icon_px,
+            both_states: model.protocol.release_events,
+            icon_px: model.image.px,
+            model,
         })
         .collect()
 }
@@ -73,30 +87,51 @@ fn profile_candidates(vid: u16, pid: u16) -> Vec<Profile> {
 #[derive(Debug)]
 pub enum UsbEvent {
     Status(bool),
-    Info { icon_px: u32 },
-    Key { index: usize, pressed: bool },
+    /// A conexão caiu sozinha (cabo, porta ou aparelho); vem antes do `Status(false)`.
+    Dropped,
+    /// Sem conexão, e por quê; vem antes do `Status(false)` e de novo sempre que o motivo muda.
+    Absent(Absence),
+    Info {
+        icon_px: u32,
+    },
+    Key {
+        index: usize,
+        pressed: bool,
+    },
 }
 pub enum UsbCmd {
     Frame {
         index: usize,
         data: Vec<u8>,
     },
+    /// Tela lateral: as 3 faixas (de cima para baixo) ou apagar.
+    Side(SideFrame),
     Reconnect,
     /// Muda o brilho (0 a 100) sem reiniciar o aparelho.
     Brightness(u8),
 }
 
-/// Índice da grade da UI (5 colunas) -> índice físico do dispositivo (0-based).
-fn ui_to_device(i: usize) -> Option<u8> {
-    let od = (i / UI_COLS) * DEVICE_COLS + i % UI_COLS;
-    OPENDECK_TO_DEVICE.get(od).copied()
+/// O que mandar à tela lateral.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SideFrame {
+    /// JPEGs das 3 faixas, de cima para baixo (a de baixo cobre parte da do meio, que cobre a de cima).
+    Strips([Vec<u8>; 3]),
+    /// Apaga a faixa (CLE nas 3 posições).
+    Clear,
 }
 
-/// Valor de tecla do relatório (1-based) -> índice da grade da UI; `None` para a coluna lateral
-/// (botões só do AKP153R; no AKP153E a lateral é uma tela sem teclas).
-fn device_to_ui(d: u8) -> Option<usize> {
-    let od = *DEVICE_TO_OPENDECK.get((d as usize).checked_sub(1)?)? as usize;
-    (od % DEVICE_COLS < UI_COLS).then(|| (od / DEVICE_COLS) * UI_COLS + od % DEVICE_COLS)
+/// Valor de tecla do relatório (1-based) -> tecla da página; `None` se não for tecla (ex.: a
+/// lateral do AKP153E, que é uma tela sem botões).
+fn device_to_ui(model: &DeviceModel, d: u8) -> Option<usize> {
+    model.key_of_hw(d.checked_sub(1)?)
+}
+
+/// Índices do protocolo das partes da tela lateral, de cima para baixo (vazio se não houver).
+fn side_slots(model: &DeviceModel) -> Vec<u8> {
+    model
+        .strip()
+        .map(|s| s.slots.iter().map(|slot| slot.hw).collect())
+        .unwrap_or_default()
 }
 
 fn command(payload: usize, body: &[u8]) -> Vec<u8> {
@@ -137,22 +172,23 @@ fn write_init(dev: &HidDevice, p: Profile) -> Result<(), HidError> {
     Ok(())
 }
 
-fn open(api: &mut HidApi) -> Result<(HidDevice, Profile), String> {
-    api.refresh_devices().map_err(|e| e.to_string())?;
+fn open(api: &mut HidApi) -> Result<(HidDevice, Profile), UsbError> {
+    api.refresh_devices()?;
+    let known = crate::device::known_ids();
     let mut cands: Vec<_> = api
         .device_list()
-        .filter(|d| IDS.contains(&(d.vendor_id(), d.product_id())))
+        .filter(|d| known.contains(&(d.vendor_id(), d.product_id())))
         .collect();
     cands.sort_by_key(|d| d.usage_page() != USAGE_PAGE);
-    let info = cands.first().ok_or("dispositivo não encontrado")?;
-    let dev = info.open_device(api).map_err(|e| e.to_string())?;
-    let mut last_err = String::from("nenhum perfil de protocolo");
+    let info = cands.first().ok_or(UsbError::NotFound)?;
+    let dev = info.open_device(api)?;
+    let mut last_err = UsbError::NoProfile;
     for profile in profile_candidates(info.vendor_id(), info.product_id()) {
         match write_init(&dev, profile) {
             Ok(()) => return Ok((dev, profile)),
             Err(e) => {
                 log::warn!("perfil {profile:?} recusado: {e}");
-                last_err = e.to_string();
+                last_err = UsbError::Hid(e);
             }
         }
     }
@@ -165,22 +201,56 @@ fn send_image(
     ui_index: usize,
     jpeg: &[u8],
 ) -> Result<bool, HidError> {
-    let Some(key) = ui_to_device(ui_index) else {
+    let Some(key) = profile.model.key_hw(ui_index) else {
         return Ok(false);
     };
+    let _span =
+        tracing::debug_span!("usb_send", key = ui_index, hw = key, bytes = jpeg.len()).entered();
     let Some(packets) = image_packets(profile.payload, key, jpeg) else {
-        log::warn!("imagem do botão {ui_index} excede 64 KiB");
+        tracing::warn!(
+            key = ui_index,
+            bytes = jpeg.len(),
+            "imagem do botão excede 64 KiB"
+        );
         return Ok(false);
     };
     for p in &packets {
         dev.write(p)?;
     }
-    log::info!(
-        "botão {ui_index} -> tecla {key}: {} bytes em {} pacote(s) de {}",
-        jpeg.len(),
-        packets.len(),
-        profile.payload
+    // Por quadro: `trace`, nunca `info` (era a origem de ~10 mil linhas por rajada no log).
+    tracing::trace!(
+        packets = packets.len(),
+        payload = profile.payload,
+        "quadro enviado"
     );
+    Ok(true)
+}
+
+/// Manda a tela lateral: as faixas na ordem (cada uma cobre parte da anterior) ou o apagar.
+fn send_side(dev: &HidDevice, profile: Profile, side: &SideFrame) -> Result<bool, HidError> {
+    match side {
+        SideFrame::Clear => {
+            for key in side_slots(profile.model) {
+                dev.write(&command(
+                    profile.payload,
+                    &[b'C', b'L', b'E', 0, 0, 0, key + 1],
+                ))?;
+            }
+        }
+        SideFrame::Strips(strips) => {
+            let _span = tracing::debug_span!("usb_send_side").entered();
+            for (key, jpeg) in side_slots(profile.model).into_iter().zip(strips) {
+                let Some(packets) = image_packets(profile.payload, key, jpeg) else {
+                    log::warn!("faixa da tela lateral excede 64 KiB");
+                    continue;
+                };
+                for p in &packets {
+                    dev.write(p)?;
+                }
+            }
+            tracing::trace!(strips = 3, "tela lateral enviada");
+        }
+    }
     Ok(true)
 }
 
@@ -188,7 +258,8 @@ fn send_image(
 /// Com `both_states` (v3) o byte de estado é obrigatório: relatório curto é ignorado, pois
 /// tratá-lo como aperto deixaria a tecla "presa" até o watchdog. Sem ele (v1) só o aperto vem
 /// e `pressed` não é usado.
-fn parse_ack(report: &[u8], both_states: bool) -> Option<(usize, bool)> {
+fn parse_ack(report: &[u8], profile: Profile) -> Option<(usize, bool)> {
+    let both_states = profile.both_states;
     if report.len() <= ACK_KEY_OFFSET || report[..3] != *b"ACK" {
         return None;
     }
@@ -197,16 +268,16 @@ fn parse_ack(report: &[u8], both_states: bool) -> Option<(usize, bool)> {
         None if both_states => return None,
         None => true,
     };
-    device_to_ui(report[ACK_KEY_OFFSET]).map(|i| (i, pressed))
+    device_to_ui(profile.model, report[ACK_KEY_OFFSET]).map(|i| (i, pressed))
 }
 
 fn read_key(
     dev: &HidDevice,
     buf: &mut [u8; MAX_PAYLOAD],
-    both_states: bool,
+    profile: Profile,
 ) -> Result<Option<(usize, bool)>, HidError> {
     let n = dev.read_timeout(buf, READ_TIMEOUT_MS)?;
-    Ok(parse_ack(&buf[..n], both_states))
+    Ok(parse_ack(&buf[..n], profile))
 }
 
 /// Teclas da grade da UI (3 x 5).
@@ -218,6 +289,7 @@ struct Pending {
     reconnect: bool,
     brightness: Option<u8>,
     frames: [Option<Vec<u8>>; UI_KEYS],
+    side: Option<SideFrame>,
 }
 
 fn collect_commands(cmds: impl Iterator<Item = UsbCmd>) -> Pending {
@@ -225,6 +297,7 @@ fn collect_commands(cmds: impl Iterator<Item = UsbCmd>) -> Pending {
         reconnect: false,
         brightness: None,
         frames: std::array::from_fn(|_| None),
+        side: None,
     };
     for cmd in cmds {
         match cmd {
@@ -238,6 +311,7 @@ fn collect_commands(cmds: impl Iterator<Item = UsbCmd>) -> Pending {
                 }
             }
             UsbCmd::Brightness(level) => pending.brightness = Some(level),
+            UsbCmd::Side(frame) => pending.side = Some(frame),
         }
     }
     pending
@@ -258,81 +332,256 @@ fn expire_held(down: &mut [Option<Instant>; UI_KEYS], tx: &Sender<UsbEvent>) {
 
 /// Thread de hardware: abre o HID, reconecta com backoff (0,5 s a 8 s) e despacha comandos/eventos.
 /// O `HidApi` da thread de hardware, criado sob demanda: uma falha na criação não encerra a thread.
-fn hid_api(api: &mut Option<HidApi>) -> Result<&mut HidApi, String> {
-    if api.is_none() {
-        *api = Some(HidApi::new().map_err(|e| format!("hidapi: {e}"))?);
+fn hid_api(slot: &mut Option<HidApi>) -> Result<&mut HidApi, UsbError> {
+    let api = match slot.take() {
+        Some(api) => api,
+        None => HidApi::new().map_err(UsbError::Init)?,
+    };
+    Ok(slot.insert(api))
+}
+
+/// Espera `backoff` antes da próxima tentativa de abrir o aparelho. Um `Reconnect` encerra a espera
+/// na hora (`true`): quem clicou em "Reconectar" não deve esperar até 8 s sem resposta. Os demais
+/// comandos são descartados, pois sem aparelho não há onde desenhar; a conexão nova redesenha tudo.
+fn wait_for_retry(rx: &Receiver<UsbCmd>, backoff: Duration) -> bool {
+    let deadline = Instant::now() + backoff;
+    loop {
+        let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+            return false;
+        };
+        match rx.recv_timeout(left) {
+            Ok(UsbCmd::Reconnect) => return true,
+            Ok(_) => {}
+            Err(RecvTimeoutError::Timeout) => return false,
+            // Serviço encerrando: sem quem mande comandos, só resta esperar o tempo normal.
+            Err(RecvTimeoutError::Disconnected) => {
+                std::thread::sleep(left);
+                return false;
+            }
+        }
     }
-    api.as_mut()
-        .ok_or_else(|| "hidapi indisponível".to_string())
 }
 
 pub fn spawn(tx: Sender<UsbEvent>, rx: Receiver<UsbCmd>) {
-    std::thread::spawn(move || {
+    crate::telemetry::spawn_tracked("usb-poller", move || {
         let mut api: Option<HidApi> = None;
-        let mut backoff = Duration::from_millis(500);
+        let mut backoff = FIRST_BACKOFF;
+        // Motivo já avisado ao serviço e ao log; `None` logo após uma conexão (ou no início).
+        let mut absent: Option<Absence> = None;
+        // A tentativa atual foi pedida pelo usuário ("Reconectar"): o resultado vai ao log.
+        let mut asked = false;
         loop {
+            crate::telemetry::health::beat();
             // Se o HidApi não subir (ou o aparelho não estiver), tenta de novo com espera crescente.
             let opened = hid_api(&mut api).and_then(open);
             let (dev, profile) = match opened {
                 Ok(d) => d,
                 Err(e) => {
-                    log::debug!("sem dispositivo: {e}");
-                    let _ = tx.send(UsbEvent::Status(false));
-                    std::thread::sleep(backoff);
-                    backoff = (backoff * 2).min(Duration::from_secs(8));
-                    while rx.try_recv().is_ok() {}
+                    let why = Absence::of(&e, absence::known_device_on_usb());
+                    if absent != Some(why) {
+                        // Ausente é o estado normal de espera; o resto é falha a corrigir.
+                        if why == Absence::Unplugged {
+                            tracing::info!("{}", why.log_line());
+                        } else {
+                            tracing::warn!(error = %e, "{}", why.log_line());
+                        }
+                        let _ = tx.send(UsbEvent::Absent(why));
+                        let _ = tx.send(UsbEvent::Status(false));
+                        absent = Some(why);
+                    } else if asked {
+                        tracing::info!(
+                            motivo = why.name(),
+                            "reconexão pedida: continua sem aparelho"
+                        );
+                    }
+                    tracing::debug!(error = %e, backoff_ms = backoff.as_millis() as u64, "sem dispositivo");
+                    asked = wait_for_retry(&rx, backoff);
+                    backoff = if asked {
+                        FIRST_BACKOFF
+                    } else {
+                        (backoff * 2).min(MAX_BACKOFF)
+                    };
                     continue;
                 }
             };
-            backoff = Duration::from_millis(500);
+            backoff = FIRST_BACKOFF;
+            asked = false;
+            let span = tracing::info_span!(
+                "usb_connection",
+                model = profile.model.id,
+                payload = profile.payload,
+                icon_px = profile.icon_px
+            );
+            let _entered = span.enter();
+            tracing::info!("aparelho conectado");
             let _ = tx.send(UsbEvent::Info {
                 icon_px: profile.icon_px,
             });
             let _ = tx.send(UsbEvent::Status(true));
-            if run_connection(&dev, profile, &tx, &rx).is_err() {
-                log::warn!("conexão perdida");
+            let mut driver = Mirabox {
+                dev: &dev,
+                profile,
+                buf: [0; MAX_PAYLOAD],
+            };
+            match run_connection(&mut driver, &tx, &rx) {
+                Ok(()) => {
+                    tracing::info!("reconexão pedida");
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "conexão perdida");
+                    let _ = tx.send(UsbEvent::Dropped);
+                }
             }
-            let _ = tx.send(UsbEvent::Status(false));
+            // Sem `Status(false)` aqui: se a próxima tentativa falhar, o ramo de falha o manda com o
+            // motivo (mesmo que seja o de antes); se der certo, o `Status(true)` redesenha tudo.
+            absent = None;
         }
     });
 }
 
-fn run_connection(
-    dev: &HidDevice,
+/// Família AJAZZ/Mirabox: um aparelho aberto e o perfil que ele aceitou.
+struct Mirabox<'a> {
+    dev: &'a HidDevice,
     profile: Profile,
+    buf: [u8; MAX_PAYLOAD],
+}
+
+impl Driver for Mirabox<'_> {
+    fn set_key(&mut self, key: usize, image: &[u8]) -> DriverResult<bool> {
+        send_image(self.dev, self.profile, key, image).map_err(UsbError::from)
+    }
+
+    fn set_side(&mut self, side: &SideFrame) -> DriverResult<bool> {
+        send_side(self.dev, self.profile, side).map_err(UsbError::from)
+    }
+
+    fn flush(&mut self) -> DriverResult<()> {
+        self.dev
+            .write(&command(self.profile.payload, b"STP"))
+            .map(drop)
+            .map_err(UsbError::from)
+    }
+
+    fn set_brightness(&mut self, level: u8) -> DriverResult<()> {
+        self.dev
+            .write(&brightness_command(self.profile.payload, level))
+            .map(drop)
+            .map_err(UsbError::from)
+    }
+
+    fn keepalive(&mut self) -> DriverResult<()> {
+        self.dev
+            .write(&command(self.profile.payload, b"CONNECT"))
+            .map(drop)
+            .map_err(UsbError::from)
+    }
+
+    fn poll(&mut self) -> DriverResult<Option<(usize, bool)>> {
+        read_key(self.dev, &mut self.buf, self.profile).map_err(UsbError::from)
+    }
+
+    fn reports_release(&self) -> bool {
+        self.profile.both_states
+    }
+}
+
+/// Hash (BLAKE3) do que cada tecla e a tela lateral mostram agora nesta conexão. Um "reload"
+/// redesenha a página inteira (15 teclas + 3 faixas da lateral, ~70 pacotes HID); só o que
+/// mudou de fato vai ao aparelho. Todo envio passa por aqui (página, tecla apertada,
+/// diagnóstico, autoteste), então o hash sempre corresponde ao que está na tela.
+#[derive(Default)]
+struct Shown {
+    keys: [Option<blake3::Hash>; UI_KEYS],
+    side: Option<blake3::Hash>,
+}
+
+impl Shown {
+    fn send_key(&mut self, dev: &mut dyn Driver, index: usize, jpeg: &[u8]) -> DriverResult<bool> {
+        let hash = blake3::hash(jpeg);
+        if self.keys.get(index).copied().flatten() == Some(hash) {
+            return Ok(false);
+        }
+        let sent = dev.set_key(index, jpeg)?;
+        if let Some(slot) = self.keys.get_mut(index) {
+            *slot = sent.then_some(hash);
+        }
+        Ok(sent)
+    }
+
+    fn send_side(&mut self, dev: &mut dyn Driver, side: &SideFrame) -> DriverResult<bool> {
+        let hash = match side {
+            SideFrame::Clear => blake3::hash(b"CLE"),
+            SideFrame::Strips(strips) => {
+                let mut h = blake3::Hasher::new();
+                for strip in strips {
+                    h.update(&(strip.len() as u64).to_le_bytes());
+                    h.update(strip);
+                }
+                h.finalize()
+            }
+        };
+        if self.side == Some(hash) {
+            return Ok(false);
+        }
+        let sent = dev.set_side(side)?;
+        self.side = sent.then_some(hash);
+        Ok(sent)
+    }
+}
+
+/// Laço de uma conexão: manda o que o serviço pediu e repassa os apertos. Volta ao cair a conexão
+/// (erro) ou quando o serviço pede para reconectar (`Ok`).
+fn run_connection(
+    dev: &mut dyn Driver,
     tx: &Sender<UsbEvent>,
     rx: &Receiver<UsbCmd>,
-) -> Result<(), HidError> {
-    let mut buf = [0u8; MAX_PAYLOAD];
+) -> DriverResult<()> {
     let mut last_keepalive = Instant::now();
     let mut down = [None; UI_KEYS];
+    // Nova conexão: o aparelho foi apagado no `write_init`, então nada conta como já mostrado.
+    let mut shown = Shown::default();
     loop {
+        crate::telemetry::health::beat();
         let mut flush = false;
-        let pending = collect_commands(std::iter::from_fn(|| rx.try_recv().ok()));
+        let mut queued = 0usize;
+        let pending =
+            collect_commands(std::iter::from_fn(|| rx.try_recv().ok()).inspect(|_| queued += 1));
         if pending.reconnect {
             return Ok(());
         }
+        let _batch = (queued > 0).then(|| tracing::debug_span!("usb_commands", queued).entered());
         if let Some(level) = pending.brightness {
             set_brightness(level);
-            dev.write(&brightness_command(profile.payload, level))?;
+            dev.set_brightness(level)?;
         }
         for (index, data) in pending.frames.iter().enumerate() {
             if let Some(data) = data {
-                flush |= send_image(dev, profile, index, data)?;
+                let sent = shown.send_key(dev, index, data)?;
+                if sent {
+                    crate::telemetry::health::frame_sent();
+                }
+                flush |= sent;
             }
         }
+        if let Some(side) = &pending.side {
+            let sent = shown.send_side(dev, side)?;
+            if sent {
+                crate::telemetry::health::frame_sent();
+            }
+            flush |= sent;
+        }
         if flush {
-            dev.write(&command(profile.payload, b"STP"))?;
+            dev.flush()?;
         }
         if last_keepalive.elapsed() >= KEEPALIVE {
-            dev.write(&command(profile.payload, b"CONNECT"))?;
+            dev.keepalive()?;
             last_keepalive = Instant::now();
         }
         expire_held(&mut down, tx);
-        let Some((index, pressed)) = read_key(dev, &mut buf, profile.both_states)? else {
+        let Some((index, pressed)) = dev.poll()? else {
             continue;
         };
-        if profile.both_states {
+        if dev.reports_release() {
             let _ = tx.send(UsbEvent::Key { index, pressed });
             if let Some(slot) = down.get_mut(index) {
                 *slot = pressed.then(Instant::now);
@@ -351,7 +600,7 @@ fn run_connection(
     }
 }
 
-/// Diagnóstico para validar o protocolo no hardware real. Imprime e grava `akp153e_probe.txt`
+/// Diagnóstico para validar o protocolo no hardware real. Imprime e grava `keyforge_probe.txt`
 /// (necessário porque a build de release não tem console).
 pub fn probe() {
     let mut rep = String::new();
@@ -361,7 +610,7 @@ pub fn probe() {
         rep.push('\n');
     };
     run_probe(&mut say);
-    if let Err(e) = std::fs::write("akp153e_probe.txt", rep) {
+    if let Err(e) = std::fs::write("keyforge_probe.txt", rep) {
         eprintln!("não gravou relatório: {e}");
     }
 }
@@ -372,9 +621,10 @@ fn run_probe(say: &mut dyn FnMut(String)) {
         Err(e) => return say(format!("hidapi: {e}")),
     };
     say("== Interfaces HID (* = conhecida) VID:PID usage_page/usage interface ==".into());
+    let known = crate::device::known_ids();
     for d in api
         .device_list()
-        .filter(|d| IDS.contains(&(d.vendor_id(), d.product_id())))
+        .filter(|d| known.contains(&(d.vendor_id(), d.product_id())))
     {
         say(format!(
             "* {:04X}:{:04X} {:04X}/{:X} if{}",
@@ -387,7 +637,10 @@ fn run_probe(say: &mut dyn FnMut(String)) {
     }
     let (dev, profile) = match open(&mut api) {
         Ok(d) => d,
-        Err(e) => return say(format!("open falhou: {e}")),
+        Err(e) => {
+            let why = Absence::of(&e, absence::known_device_on_usb());
+            return say(format!("open falhou: {e} ({})", why.log_line()));
+        }
     };
     say(format!("aberto; perfil {profile:?}. Imagem de teste no botão 0 e escuta por 20 s (aperte e solte botões)..."));
     let mut cfg = crate::config::schema::ButtonConfig::blank();
@@ -425,142 +678,4 @@ fn run_probe(say: &mut dyn FnMut(String)) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn key_maps_are_inverse_permutations() {
-        for (od, &d) in OPENDECK_TO_DEVICE.iter().enumerate() {
-            assert_eq!(DEVICE_TO_OPENDECK[d as usize] as usize, od);
-        }
-    }
-
-    #[test]
-    fn ui_keys_roundtrip_through_device_values() {
-        for i in 0..15 {
-            assert_eq!(device_to_ui(ui_to_device(i).unwrap() + 1), Some(i));
-        }
-        assert_eq!(ui_to_device(15), None);
-    }
-
-    #[test]
-    fn side_keys_and_invalid_values_are_ignored() {
-        assert_eq!(device_to_ui(0), None);
-        assert_eq!(device_to_ui(19), None);
-        assert_eq!(device_to_ui(16), None); // opendeck 5 = coluna lateral
-    }
-
-    #[test]
-    fn command_has_crt_prefix() {
-        let c = command(512, b"STP");
-        assert_eq!(&c[..9], &[0, b'C', b'R', b'T', 0, 0, b'S', b'T', b'P']);
-        assert_eq!(c.len(), 513);
-    }
-
-    #[test]
-    fn akp153e_rev2_reports_release() {
-        let v3 = profile_candidates(0x0300, 0x3010);
-        assert!(v3[0].both_states);
-        assert_eq!(
-            (v3[0].payload, v3[1].payload, v3[0].icon_px),
-            (1024, 512, 100)
-        );
-        let legacy = profile_candidates(0x33C3, 0x6677);
-        assert!(!legacy[0].both_states);
-        assert_eq!(
-            (legacy.len(), legacy[0].payload, legacy[0].icon_px),
-            (1, 512, 85)
-        );
-    }
-
-    fn ack(key: u8, state: Option<u8>) -> Vec<u8> {
-        let mut r = vec![0u8; ACK_KEY_OFFSET + 1];
-        r[..3].copy_from_slice(b"ACK");
-        r[ACK_KEY_OFFSET] = key;
-        r.extend(state);
-        r
-    }
-
-    #[test]
-    fn short_ack_is_ignored_on_v3_but_counts_as_press_on_v1() {
-        assert_eq!(parse_ack(&ack(1, None), true), None);
-        assert_eq!(parse_ack(&ack(1, None), false), Some((4, true)));
-    }
-
-    #[test]
-    fn ack_state_byte_gives_press_and_release() {
-        assert_eq!(parse_ack(&ack(1, Some(1)), true), Some((4, true)));
-        assert_eq!(parse_ack(&ack(1, Some(0)), true), Some((4, false)));
-        assert_eq!(parse_ack(b"NAK\0\0\0\0\0\0\x01\x01", true), None);
-    }
-
-    #[test]
-    fn watchdog_releases_each_held_key_independently() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let long_ago = Instant::now() - HOLD_WATCHDOG - Duration::from_secs(1);
-        let mut down = [None; UI_KEYS];
-        down[2] = Some(long_ago);
-        down[7] = Some(Instant::now());
-        down[9] = Some(long_ago);
-        expire_held(&mut down, &tx);
-        let released: Vec<usize> = rx
-            .try_iter()
-            .map(|e| match e {
-                UsbEvent::Key {
-                    index,
-                    pressed: false,
-                } => index,
-                other => panic!("{other:?}"),
-            })
-            .collect();
-        assert_eq!(released, vec![2, 9]);
-        assert!(down[2].is_none() && down[7].is_some() && down[9].is_none());
-    }
-
-    fn frame(index: usize, tag: u8) -> UsbCmd {
-        UsbCmd::Frame {
-            index,
-            data: vec![tag],
-        }
-    }
-
-    #[test]
-    fn only_the_latest_frame_of_each_key_is_kept() {
-        let cmds = vec![frame(0, 1), frame(1, 1), frame(0, 2), frame(0, 3)];
-        let pending = collect_commands(cmds.into_iter());
-        assert_eq!(pending.frames[0], Some(vec![3]));
-        assert_eq!(pending.frames[1], Some(vec![1]));
-        assert!(pending.frames[2].is_none() && !pending.reconnect);
-    }
-
-    #[test]
-    fn only_the_latest_brightness_is_kept_and_it_never_exceeds_the_maximum() {
-        let pending =
-            collect_commands(vec![UsbCmd::Brightness(20), UsbCmd::Brightness(60)].into_iter());
-        assert_eq!(pending.brightness, Some(60));
-        assert_eq!(
-            brightness_command(512, 250),
-            brightness_command(512, MAX_BRIGHTNESS)
-        );
-    }
-
-    #[test]
-    fn reconnect_wins_and_out_of_range_keys_are_ignored() {
-        let pending = collect_commands(vec![frame(99, 1), UsbCmd::Reconnect].into_iter());
-        assert!(pending.reconnect);
-        assert!(pending.frames.iter().all(Option::is_none));
-    }
-
-    #[test]
-    fn image_header_and_chunking() {
-        let p = image_packets(512, 3, &vec![7u8; 1300]).unwrap();
-        assert_eq!(p.len(), 1 + 3);
-        assert_eq!(
-            image_packets(1024, 0, &vec![1u8; 1300]).unwrap()[1].len(),
-            1025
-        );
-        assert_eq!(&p[0][6..14], &[b'B', b'A', b'T', 0, 0, 0x05, 0x14, 4]);
-        assert_eq!(p[3][1], 7);
-        assert!(image_packets(512, 0, &vec![0u8; 70_000]).is_none());
-    }
-}
+mod tests;

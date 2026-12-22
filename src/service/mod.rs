@@ -1,26 +1,30 @@
-//! Serviço em segundo plano: aparelho USB, ações, bandeja do sistema e servidor de controle
+//! Serviço em segundo plano: aparelho USB, ações, bandeja do sistema e porta de controle
 //! para o editor. Não cria janela, então não consome CPU quando está ocioso.
+//!
+//! Este módulo só monta as threads (`run`) e cuida do reinício após pânico; cada parte vive no
+//! seu arquivo: estado e teclas em `runtime.rs`, porta de controle em `control.rs` (formato em
+//! `protocol.rs`), OBS em `obs_runtime.rs`, mixer em `mixer_runtime.rs`, perfil automático em
+//! `auto_profile.rs`, descanso da tela em `sleep.rs`, clique duplo em `taps.rs`, quedas do USB em `drops.rs` e autoteste em `selftest.rs`.
+mod auto_profile;
+mod control;
+mod drops;
 pub(crate) mod mixer_runtime;
+mod obs_runtime;
+mod protocol;
 pub(crate) mod runtime;
+mod selftest;
+mod sleep;
+mod taps;
 
 use crate::config::schema::AppConfig;
 use crate::engine::actions::Executor;
 use crate::platform::shell;
-use crate::usb::{self, UsbCmd};
-use runtime::SharedState;
-use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::os::windows::process::CommandExt;
+use crate::usb;
+use std::net::TcpListener;
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{channel, Sender};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
-
-const CONTROL_DEADLINE: Duration = Duration::from_millis(500);
-const MAX_COMMAND_BYTES: usize = 256;
-const MAX_CONNECTIONS: usize = 8;
-const DIAGNOSTIC_PX: std::ops::RangeInclusive<u32> = 16..=256;
 
 /// Quedas seguidas por pânico antes de desistir de reiniciar (o contador viaja na variável `RESTART_ENV`).
 const MAX_QUICK_RESTARTS: u32 = 3;
@@ -30,7 +34,6 @@ const STABLE_AFTER: Duration = Duration::from_secs(60);
 /// A cópia reiniciada espera a antiga soltar a porta de controle.
 const LOCK_RETRY_FOR: Duration = Duration::from_secs(5);
 const LOCK_RETRY_STEP: Duration = Duration::from_millis(250);
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 static STABLE: AtomicBool = AtomicBool::new(false);
 
@@ -54,14 +57,15 @@ fn relaunch_after_panic() {
         log::error!("serviço caiu {MAX_QUICK_RESTARTS} vezes seguidas; sem novo reinício");
         return;
     };
-    let Ok(exe) = std::env::current_exe() else {
+    let Ok(exe) = crate::platform::current_exe() else {
         return;
     };
-    let spawned = Command::new(exe)
-        .arg("--background")
-        .env(RESTART_ENV, count.to_string())
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn();
+    let spawned = crate::platform::hide_console(
+        Command::new(exe)
+            .arg("--background")
+            .env(RESTART_ENV, count.to_string()),
+    )
+    .spawn();
     if let Err(e) = spawned {
         log::error!("não foi possível reiniciar o serviço: {e}");
     }
@@ -99,26 +103,40 @@ pub fn run(open_editor: bool) {
         log::error!("pânico: {info}");
         relaunch_after_panic();
     }));
-    std::thread::spawn(|| {
+    crate::telemetry::spawn_named("stable-timer", || {
         std::thread::sleep(STABLE_AFTER);
         STABLE.store(true, Ordering::SeqCst);
     });
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .expect("tokio");
-    let exec = Executor::new(rt.handle().clone());
+    tracing::info!(
+        version = env!("CARGO_PKG_VERSION"),
+        restarts = restarts_so_far(),
+        "serviço iniciado"
+    );
+    let rt = match crate::engine::tokio_runtime(2) {
+        Ok(rt) => rt,
+        Err(e) => {
+            log::error!("tokio: {e}; serviço não iniciado");
+            return;
+        }
+    };
+    let (obs_tx, obs_rx) = channel();
+    let exec = Executor::new(rt.handle().clone()).with_obs(obs_tx.clone());
     let (event_tx, event_rx) = channel();
     let (cmd_tx, cmd_rx) = channel();
     // O brilho precisa estar definido antes da thread USB inicializar o aparelho.
+    shell::migrate_autostart();
     let cfg = AppConfig::load();
     usb::set_brightness(cfg.ui.brightness);
     crate::strings::set_language(cfg.ui.language);
     usb::spawn(event_tx, cmd_rx);
     let state = runtime::new_state(cfg, usb::ICON_SIZE as u32);
     runtime::spawn(state.clone(), cmd_tx.clone(), event_rx, exec);
-    spawn_control_server(listener, state, cmd_tx);
+    runtime::live::spawn(state.clone(), Some(cmd_tx.clone()));
+    let (focus_tx, focus_rx) = channel();
+    crate::platform::focus::spawn_watch(focus_tx);
+    auto_profile::spawn(state.clone(), cmd_tx.clone(), focus_rx);
+    obs_runtime::spawn(state.clone(), cmd_tx.clone(), obs_rx);
+    control::spawn(listener, state, cmd_tx, obs_tx);
 
     let _tray = shell::create_tray();
     if open_editor {
@@ -128,127 +146,9 @@ pub fn run(open_editor: bool) {
     drop(rt);
 }
 
-/// Uma thread por conexão, com teto: um cliente lento não trava os demais comandos.
-fn spawn_control_server(listener: TcpListener, state: SharedState, tx: Sender<UsbCmd>) {
-    std::thread::spawn(move || {
-        let active = Arc::new(AtomicUsize::new(0));
-        for conn in listener.incoming().flatten() {
-            if active.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
-                active.fetch_sub(1, Ordering::SeqCst);
-                log::warn!("conexões de controle demais; descartada");
-                continue;
-            }
-            let (state, tx, active) = (state.clone(), tx.clone(), active.clone());
-            std::thread::spawn(move || {
-                handle(conn, &state, &tx);
-                active.fetch_sub(1, Ordering::SeqCst);
-            });
-        }
-    });
-}
-
-/// Lê uma linha de comando com tamanho e tempo totais limitados. Qualquer processo local pode
-/// conectar na porta; um cliente que mande 1 byte por vez não pode prender a thread nem a memória.
-fn read_command(conn: &mut TcpStream) -> Option<String> {
-    let deadline = Instant::now() + CONTROL_DEADLINE;
-    let mut line = Vec::with_capacity(32);
-    let mut byte = [0u8; 1];
-    loop {
-        let left = deadline.checked_duration_since(Instant::now())?;
-        conn.set_read_timeout(Some(left)).ok()?;
-        match conn.read(&mut byte) {
-            Ok(0) => break,
-            Ok(_) if byte[0] == b'\n' => break,
-            Ok(_) if line.len() < MAX_COMMAND_BYTES => line.push(byte[0]),
-            _ => return None,
-        }
-    }
-    String::from_utf8(line).ok()
-}
-
-/// Argumento de `calib`/`pattern`: vazio = varredura de tamanhos; senão, tamanho dentro de `DIAGNOSTIC_PX`.
-/// A porta aceita qualquer processo local, então o valor é limitado antes de alocar a imagem.
-fn parse_px(arg: &str) -> Result<Option<u32>, ()> {
-    let arg = arg.trim();
-    if arg.is_empty() {
-        return Ok(None);
-    }
-    match arg.parse::<u32>() {
-        Ok(px) if DIAGNOSTIC_PX.contains(&px) => Ok(Some(px)),
-        _ => {
-            log::warn!("tamanho fora de {DIAGNOSTIC_PX:?}: {arg}");
-            Err(())
-        }
-    }
-}
-
-fn handle(mut conn: TcpStream, state: &SharedState, tx: &Sender<UsbCmd>) {
-    let Some(line) = read_command(&mut conn) else {
-        return;
-    };
-    match line.trim() {
-        "show" => shell::open_editor(),
-        "reconnect" => {
-            let _ = tx.send(UsbCmd::Reconnect);
-        }
-        "reload" => {
-            let cfg = AppConfig::load();
-            let brightness = cfg.ui.brightness;
-            let language = cfg.ui.language;
-            let brightness_changed = runtime::change_and_draw(state, tx, |sh| {
-                let changed = sh.cfg.ui.brightness != brightness;
-                sh.cfg = cfg;
-                // Com o mixer aberto, "reload" é o que restaura a tela: reenvia as 15 teclas dele.
-                if let Some(mixer) = &sh.mixer {
-                    mixer.invalidate();
-                }
-                (changed, true)
-            });
-            usb::set_brightness(brightness);
-            // O menu da bandeja só muda de idioma quando o serviço reinicia; o resto vale já.
-            crate::strings::set_language(language);
-            if brightness_changed {
-                let _ = tx.send(UsbCmd::Brightness(brightness));
-            }
-        }
-        "status" => {
-            let sh = runtime::lock(state);
-            let _ = writeln!(conn, "{} {}", u8::from(sh.connected), sh.icon_px);
-        }
-        other if other.starts_with("calib") => {
-            let Ok(px) = parse_px(other.trim_start_matches("calib")) else {
-                return;
-            };
-            let key_count = runtime::lock(state).cfg.page().buttons.len();
-            runtime::render_calibration(key_count, tx, px);
-            runtime::forget_mixer_drawing(state);
-        }
-        other if other.starts_with("pattern") => {
-            let Ok(px) = parse_px(other.trim_start_matches("pattern")) else {
-                return;
-            };
-            let key_count = runtime::lock(state).cfg.page().buttons.len();
-            runtime::render_pattern(key_count, tx, px);
-            runtime::forget_mixer_drawing(state);
-        }
-        other => log::warn!("comando desconhecido: {other}"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Abre uma conexão local; o lado do servidor é entregue a `read_command`.
-    fn serve_once(client: impl FnOnce(TcpStream) + Send + 'static) -> Option<String> {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let client = std::thread::spawn(move || client(TcpStream::connect(addr).unwrap()));
-        let (mut server, _) = listener.accept().unwrap();
-        let line = read_command(&mut server);
-        client.join().unwrap();
-        line
-    }
 
     #[test]
     fn restarts_stop_after_three_quick_crashes_and_reset_when_stable() {
@@ -256,128 +156,5 @@ mod tests {
         assert_eq!(next_restart_count(2, false), Some(3));
         assert_eq!(next_restart_count(3, false), None);
         assert_eq!(next_restart_count(3, true), Some(1));
-    }
-
-    #[test]
-    fn a_normal_command_line_is_read() {
-        let line = serve_once(|mut c| c.write_all(b"status\n").unwrap());
-        assert_eq!(line.as_deref(), Some("status"));
-    }
-
-    #[test]
-    fn an_oversized_line_is_rejected() {
-        let line = serve_once(|mut c| c.write_all(&[b'a'; 400]).unwrap());
-        assert_eq!(line, None);
-    }
-
-    #[test]
-    fn a_client_dripping_bytes_hits_the_total_deadline() {
-        let started = Instant::now();
-        let line = serve_once(|mut c| {
-            for _ in 0..8 {
-                if c.write_all(b"a").is_err() {
-                    break;
-                }
-                std::thread::sleep(CONTROL_DEADLINE / 4);
-            }
-        });
-        assert_eq!(line, None);
-        assert!(started.elapsed() < CONTROL_DEADLINE * 3);
-    }
-
-    /// Manda `request` à porta como um cliente faria; devolve a resposta e o que foi ao USB.
-    fn command(request: &[u8], connected: bool) -> (String, Vec<UsbCmd>) {
-        let state = runtime::new_state(AppConfig::default(), 100);
-        runtime::lock(&state).connected = connected;
-        let (tx, rx) = channel();
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let request = request.to_vec();
-        let client = std::thread::spawn(move || {
-            let mut c = TcpStream::connect(addr).unwrap();
-            // Um pedido recusado pode fechar a conexão antes de tudo ser enviado.
-            let _ = c.write_all(&request);
-            let mut reply = String::new();
-            let _ = c.read_to_string(&mut reply);
-            reply
-        });
-        let (server, _) = listener.accept().unwrap();
-        handle(server, &state, &tx);
-        let reply = client.join().unwrap();
-        (reply, rx.try_iter().collect())
-    }
-
-    fn frames(sent: &[UsbCmd]) -> usize {
-        sent.iter()
-            .filter(|c| matches!(c, UsbCmd::Frame { .. }))
-            .count()
-    }
-
-    #[test]
-    fn a_line_exactly_at_the_limit_is_accepted_and_one_byte_more_is_not() {
-        let at_limit = serve_once(|mut c| {
-            c.write_all(&[b'a'; MAX_COMMAND_BYTES]).unwrap();
-            c.write_all(b"\n").unwrap();
-        });
-        assert_eq!(at_limit.map(|l| l.len()), Some(MAX_COMMAND_BYTES));
-        let over = serve_once(|mut c| {
-            let _ = c.write_all(&[b'a'; MAX_COMMAND_BYTES + 1]);
-            let _ = c.write_all(b"\n");
-        });
-        assert_eq!(over, None);
-    }
-
-    #[test]
-    fn a_line_closed_without_newline_is_still_read() {
-        let line = serve_once(|mut c| c.write_all(b"reconnect").unwrap());
-        assert_eq!(line.as_deref(), Some("reconnect"));
-    }
-
-    #[test]
-    fn invalid_utf8_is_rejected() {
-        let line = serve_once(|mut c| c.write_all(b"st\xFFtus\n").unwrap());
-        assert_eq!(line, None);
-    }
-
-    #[test]
-    fn status_reports_connection_and_key_size() {
-        assert_eq!(command(b"status\n", true).0, "1 100\n");
-        assert_eq!(command(b"  status  \n", false).0, "0 100\n");
-    }
-
-    #[test]
-    fn reconnect_asks_the_usb_thread_and_replies_nothing() {
-        let (reply, sent) = command(b"reconnect\n", false);
-        assert_eq!(reply, "");
-        assert!(matches!(sent.as_slice(), [UsbCmd::Reconnect]));
-    }
-
-    #[test]
-    fn unknown_or_oversized_commands_do_nothing() {
-        let oversized = [b'x'; MAX_COMMAND_BYTES * 2];
-        for request in [&b"rm -rf /\n"[..], b"STATUS\n", b"\n", &oversized] {
-            let (reply, sent) = command(request, true);
-            assert_eq!(reply, "", "{request:?}");
-            assert!(sent.is_empty(), "{request:?}");
-        }
-    }
-
-    #[test]
-    fn calibration_draws_every_key_only_with_a_valid_size() {
-        let keys = AppConfig::default().page().buttons.len();
-        assert_eq!(frames(&command(b"calib 100\n", true).1), keys);
-        assert_eq!(frames(&command(b"pattern 64\n", true).1), keys);
-        for bad in [&b"calib 9999\n"[..], b"calib abc\n", b"pattern 0\n"] {
-            assert_eq!(frames(&command(bad, true).1), 0, "{bad:?}");
-        }
-    }
-
-    #[test]
-    fn diagnostic_size_is_bounded() {
-        assert_eq!(parse_px(""), Ok(None));
-        assert_eq!(parse_px(" 100 "), Ok(Some(100)));
-        for bad in ["0", "15", "257", "4000000000", "-1", "abc"] {
-            assert_eq!(parse_px(bad), Err(()), "{bad}");
-        }
     }
 }

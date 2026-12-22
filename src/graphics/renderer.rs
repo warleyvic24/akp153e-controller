@@ -1,33 +1,93 @@
-use crate::config::schema::{ButtonConfig, RGBAColor};
+use crate::config::schema::{ButtonConfig, RGBAColor, TextPosition};
+use crate::graphics::{cache, gif, icon_library};
 use ab_glyph::{point, Font, FontArc, PxScale, ScaleFont};
 use image::{imageops, Rgba, RgbaImage};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
-const FONT_FILES: [&str; 3] = ["segoeui.ttf", "arial.ttf", "tahoma.ttf"];
-const BOLD_FONT_FILES: [&str; 2] = ["segoeuib.ttf", "arialbd.ttf"];
+/// Fontes do Windows primeiro; depois as mais comuns nas distribuições Linux.
+const FONT_FILES: [&str; 6] = [
+    "segoeui.ttf",
+    "arial.ttf",
+    "tahoma.ttf",
+    "DejaVuSans.ttf",
+    "LiberationSans-Regular.ttf",
+    "NotoSans-Regular.ttf",
+];
+const BOLD_FONT_FILES: [&str; 5] = [
+    "segoeuib.ttf",
+    "arialbd.ttf",
+    "DejaVuSans-Bold.ttf",
+    "LiberationSans-Bold.ttf",
+    "NotoSans-Bold.ttf",
+];
 
-/// Pasta de fontes do Windows, mesmo que o sistema não esteja em `C:`.
-fn font_dir() -> std::path::PathBuf {
+/// Pastas onde procurar as fontes.
+#[cfg(windows)]
+fn font_dirs() -> Vec<std::path::PathBuf> {
+    // Mesmo que o sistema não esteja em `C:`.
     let windows = std::env::var_os("WINDIR").unwrap_or_else(|| r"C:\Windows".into());
-    std::path::Path::new(&windows).join("Fonts")
+    vec![std::path::Path::new(&windows).join("Fonts")]
 }
+
+#[cfg(not(windows))]
+fn font_dirs() -> Vec<std::path::PathBuf> {
+    let mut dirs: Vec<std::path::PathBuf> = [
+        "/usr/share/fonts/truetype/dejavu",
+        "/usr/share/fonts/truetype/liberation",
+        "/usr/share/fonts/truetype/noto",
+        "/usr/share/fonts/dejavu",
+        "/usr/share/fonts/liberation",
+        "/usr/share/fonts/noto",
+        "/usr/share/fonts/TTF",
+    ]
+    .into_iter()
+    .map(std::path::PathBuf::from)
+    .collect();
+    if let Some(home) = std::env::var_os("HOME") {
+        dirs.push(std::path::Path::new(&home).join(".local/share/fonts"));
+    }
+    dirs
+}
+
 const MIN_FONT_PX: f32 = 6.0;
+/// Linhas que cabem numa tecla de 100 px com fonte legível.
+const MAX_TEXT_LINES: usize = 3;
+/// Folga entre o rótulo e a borda da tecla (topo ou base).
+const TEXT_EDGE: f32 = 2.0;
+/// Sombra do texto sobre ícone ou imagem.
+const SHADOW: RGBAColor = RGBAColor {
+    r: 0,
+    g: 0,
+    b: 0,
+    a: 200,
+};
 const JPEG_QUALITY: u8 = 90;
 const ICON_STEP_PX: f32 = 0.35;
 
-fn load_font(files: &[&str]) -> Option<FontArc> {
-    let dir = font_dir();
-    files.iter().find_map(|f| {
-        std::fs::read(dir.join(f))
+/// A primeira fonte da lista que existir; no Linux, se nenhuma estiver nas pastas conhecidas, a
+/// que o `fc-match` escolher para `fallback` (cada distribuição guarda as fontes num lugar).
+fn load_font(
+    files: &[&str],
+    #[cfg_attr(windows, allow(unused_variables))] fallback: &str,
+) -> Option<FontArc> {
+    let read = |path: std::path::PathBuf| {
+        std::fs::read(path)
             .ok()
             .and_then(|d| FontArc::try_from_vec(d).ok())
-    })
+    };
+    let dirs = font_dirs();
+    let found = files
+        .iter()
+        .find_map(|f| dirs.iter().find_map(|dir| read(dir.join(f))));
+    #[cfg(not(windows))]
+    let found = found.or_else(|| read(crate::platform::fc_match_file(fallback)?));
+    found
 }
 
-fn font() -> Option<&'static FontArc> {
+pub(super) fn font() -> Option<&'static FontArc> {
     static FONT: OnceLock<Option<FontArc>> = OnceLock::new();
     FONT.get_or_init(|| {
-        load_font(&FONT_FILES).or_else(|| {
+        load_font(&FONT_FILES, "sans-serif").or_else(|| {
             log::warn!("nenhuma fonte do sistema encontrada; texto não será renderizado");
             None
         })
@@ -38,7 +98,7 @@ fn font() -> Option<&'static FontArc> {
 /// Fonte em negrito; sem ela, cai na normal.
 pub(super) fn bold_font() -> Option<&'static FontArc> {
     static FONT: OnceLock<Option<FontArc>> = OnceLock::new();
-    FONT.get_or_init(|| load_font(&BOLD_FONT_FILES))
+    FONT.get_or_init(|| load_font(&BOLD_FONT_FILES, "sans-serif:bold"))
         .as_ref()
         .or_else(font)
 }
@@ -55,23 +115,54 @@ pub(super) fn text_width(font: &FontArc, scale: PxScale, text: &str) -> f32 {
     text.chars().map(|c| s.h_advance(s.glyph_id(c))).sum()
 }
 
-fn draw_text(img: &mut RgbaImage, text: &str, size: f32, color: RGBAColor, bottom_aligned: bool) {
+/// Rótulo da tecla: até `MAX_TEXT_LINES` linhas (quebra com Enter), cada uma centrada e encolhida
+/// junto com as outras até a mais larga caber; o bloco vai ao topo, ao meio ou embaixo.
+fn draw_text(
+    img: &mut RgbaImage,
+    text: &str,
+    size: f32,
+    color: RGBAColor,
+    place: TextPosition,
+    shadow: bool,
+) {
     let Some(font) = font() else { return };
     let (w, h) = img.dimensions();
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .take(MAX_TEXT_LINES)
+        .collect();
+    if lines.is_empty() {
+        return;
+    }
+    let widest = |px: f32| {
+        lines
+            .iter()
+            .map(|l| text_width(font, PxScale::from(px), l))
+            .fold(0.0_f32, f32::max)
+    };
     let mut px = size.max(MIN_FONT_PX);
-    while px > MIN_FONT_PX && text_width(font, PxScale::from(px), text) > w as f32 - 4.0 {
+    while px > MIN_FONT_PX && widest(px) > w as f32 - 4.0 {
         px -= 1.0;
     }
     let scale = PxScale::from(px);
     let scaled = font.as_scaled(scale);
-    let x0 = (w as f32 - text_width(font, scale, text)) / 2.0;
     let line_h = scaled.ascent() - scaled.descent();
-    let top = if bottom_aligned {
-        h as f32 - line_h - 2.0
-    } else {
-        (h as f32 - line_h) / 2.0
+    let block_h = line_h * lines.len() as f32;
+    let top = match place {
+        TextPosition::Top => TEXT_EDGE,
+        TextPosition::Bottom => h as f32 - block_h - TEXT_EDGE,
+        _ => (h as f32 - block_h) / 2.0,
     };
-    draw_glyphs(img, font, scale, text, (x0, top + scaled.ascent()), color);
+    for (i, line) in lines.iter().enumerate() {
+        let x0 = (w as f32 - text_width(font, scale, line)) / 2.0;
+        let baseline = top + line_h * i as f32 + scaled.ascent();
+        if shadow {
+            draw_glyphs(img, font, scale, line, (x0 + 1.0, baseline + 1.0), SHADOW);
+        }
+        draw_glyphs(img, font, scale, line, (x0, baseline), color);
+    }
 }
 
 /// Uma linha de `text` centrada na horizontal com o topo em `top`; encolhe (até `min_px`) para caber
@@ -104,7 +195,7 @@ pub(super) fn draw_line(
     draw_glyphs(img, font, scale, &shown, (x0, baseline), color);
 }
 
-fn draw_glyphs(
+pub(super) fn draw_glyphs(
     img: &mut RgbaImage,
     font: &FontArc,
     scale: PxScale,
@@ -189,65 +280,315 @@ pub(super) fn draw_icon(
     }
 }
 
+/// Fração da altura da tecla que o ícone ocupa quando divide o espaço com o rótulo.
+const ICON_SHARE_WITH_TEXT: f32 = 0.68;
+/// Lado do ícone vetorial em relação à faixa reservada para ele.
+const VECTOR_ICON_FILL: f32 = 0.62;
+/// Lado da imagem (PNG/JPG) em relação à faixa reservada para ela.
+const IMAGE_ICON_FILL: f32 = 0.8;
+
+/// Faixa vertical (topo, altura) reservada ao ícone, conforme a posição do rótulo.
+fn icon_band(position: TextPosition, has_text: bool, height: f32) -> (f32, f32) {
+    if !has_text || position == TextPosition::Middle {
+        return (0.0, height);
+    }
+    let band = height * ICON_SHARE_WITH_TEXT;
+    match position {
+        TextPosition::Top => (height - band, band),
+        _ => (0.0, band),
+    }
+}
+
+/// Posição efetiva do rótulo: `Auto` vira embaixo com ícone e meio sem ele.
+fn text_place(position: TextPosition, has_icon: bool) -> TextPosition {
+    match position {
+        TextPosition::Auto if has_icon => TextPosition::Bottom,
+        TextPosition::Auto => TextPosition::Middle,
+        other => other,
+    }
+}
+
+/// Hora (grande) e data (pequena) da tecla de relógio, em fração da altura da tecla.
+const CLOCK_TIME_PX: f32 = 0.34;
+const CLOCK_DATE_PX: f32 = 0.16;
+const CLOCK_TIME_TOP: f32 = 0.24;
+const CLOCK_DATE_TOP: f32 = 0.62;
+
+/// Texto da tecla de relógio para `now`: ("14:05", "sáb 31/10").
+pub fn clock_text(now: &jiff::Zoned) -> (String, String) {
+    const WEEKDAYS: [&str; 7] = ["seg", "ter", "qua", "qui", "sex", "sáb", "dom"];
+    const WEEKDAYS_EN: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    let day = usize::from(now.weekday().to_monday_zero_offset() as u8);
+    let english = crate::strings::language() == crate::config::schema::Language::En;
+    let (name, date) = if english {
+        (WEEKDAYS_EN[day], now.strftime("%m/%d").to_string())
+    } else {
+        (WEEKDAYS[day], now.strftime("%d/%m").to_string())
+    };
+    (now.strftime("%H:%M").to_string(), format!("{name} {date}"))
+}
+
+/// Tecla de relógio: a hora agora e a data, na cor do texto da tecla.
+fn draw_clock(img: &mut RgbaImage, color: RGBAColor) {
+    let Some(font) = font() else { return };
+    let h = img.height() as f32;
+    let (time, date) = clock_text(&jiff::Zoned::now());
+    let time_px = h * CLOCK_TIME_PX;
+    let date_px = h * CLOCK_DATE_PX;
+    let bold = bold_font().unwrap_or(font);
+    draw_line(
+        img,
+        bold,
+        &time,
+        (time_px, MIN_FONT_PX),
+        color,
+        h * CLOCK_TIME_TOP,
+    );
+    draw_line(
+        img,
+        font,
+        &date,
+        (date_px, MIN_FONT_PX),
+        color,
+        h * CLOCK_DATE_TOP,
+    );
+}
+
+/// Imagem (PNG/JPG/ICO) ou quadro atual do GIF da tecla, já reduzida para caber em `fit`
+/// mantendo a proporção. Vem dos caches: o disco só é lido quando o arquivo muda.
+fn picture_icon(path: &str, (fw, fh): (u32, u32)) -> Option<Arc<RgbaImage>> {
+    if fw == 0 || fh == 0 {
+        return None;
+    }
+    if path.to_lowercase().ends_with(".gif") {
+        // GIF animado: o quadro certo para o instante atual (já decodificado e guardado).
+        let (_, frame, _) = gif::frame_at(path, None)?;
+        let (w, h) = frame.dimensions();
+        let scale = (fw as f32 / w as f32).min(fh as f32 / h as f32);
+        let size = (
+            ((w as f32 * scale).round() as u32).max(1),
+            ((h as f32 * scale).round() as u32).max(1),
+        );
+        let resized = imageops::resize(&*frame, size.0, size.1, imageops::FilterType::Triangle);
+        return Some(Arc::new(resized));
+    }
+    cache::derived(path, "key-icon", (fw, fh), |picture| {
+        picture
+            .resize(fw, fh, imageops::FilterType::Triangle)
+            .to_rgba8()
+    })
+}
+
 /// Renderiza o botão em RGBA (usado na prévia da UI e como base do frame de hardware).
 pub fn render_rgba(button: &ButtonConfig, width: u32, height: u32) -> RgbaImage {
     let ap = button.current_appearance();
     let bg = ap.background;
-    let mut img = RgbaImage::from_pixel(width, height, Rgba([bg.r, bg.g, bg.b, 255]));
-    let mut has_icon = false;
+    let mut img = background(bg, ap.gradient, width, height);
+    // Tecla viva: o relógio ocupa a tecla toda (rótulo e ícone ficam de fora).
+    if button.action == crate::config::schema::ButtonAction::Clock {
+        draw_clock(&mut img, ap.text_color);
+        return img;
+    }
+    let has_text = !ap.text.trim().is_empty() && ap.show_text;
+    let (band_top, band_h) = icon_band(ap.text_position, has_text, height as f32);
+    let center_x = width as f32 / 2.0;
+    let center_y = band_top + band_h / 2.0 + 1.0;
+    let vector_size = (band_h * VECTOR_ICON_FILL).min(width as f32 * VECTOR_ICON_FILL);
 
     let builtin = ap
         .icon
         .as_deref()
         .filter(|n| !crate::graphics::icons::strokes(n).is_empty());
-    if let Some(name) = builtin {
-        let box_h = if ap.text.is_empty() {
-            height as f32
-        } else {
-            height as f32 * 0.68
-        };
-        let size = (box_h * 0.62).min(width as f32 * 0.62);
+    let library = ap
+        .icon
+        .as_deref()
+        .filter(|id| id.starts_with(icon_library::PREFIX));
+    let mut has_icon = false;
+    if let Some(id) = library {
+        let size = vector_size.round() as u32;
+        if let Some(icon) = icon_library::render(id, size, ap.text_color) {
+            let x = (center_x - size as f32 / 2.0).round() as i64;
+            let y = (center_y - size as f32 / 2.0).round() as i64;
+            imageops::overlay(&mut img, &icon, x, y);
+            has_icon = true;
+        }
+    } else if let Some(name) = builtin {
         draw_icon(
             &mut img,
             name,
-            width as f32 / 2.0,
-            box_h / 2.0 + 1.0,
-            size,
+            center_x,
+            center_y,
+            vector_size,
             ap.text_color,
         );
         has_icon = true;
     } else if let Some(path) = ap.icon_path.as_deref().filter(|p| !p.is_empty()) {
-        match image::open(path) {
-            Ok(icon) => {
-                let box_h = if ap.text.is_empty() {
-                    height
-                } else {
-                    height * 7 / 10
-                };
-                let icon = icon
-                    .resize(
-                        width * 8 / 10,
-                        box_h * 8 / 10,
-                        imageops::FilterType::Triangle,
-                    )
-                    .to_rgba8();
-                let x = (width.saturating_sub(icon.width()) / 2) as i64;
-                let y = (box_h.saturating_sub(icon.height()) / 2) as i64;
-                imageops::overlay(&mut img, &icon, x, y);
-                has_icon = true;
+        let fit = (
+            (width as f32 * IMAGE_ICON_FILL) as u32,
+            (band_h * IMAGE_ICON_FILL) as u32,
+        );
+        if let Some(icon) = picture_icon(path, fit) {
+            let x = (center_x - icon.width() as f32 / 2.0).round() as i64;
+            let y = (band_top + (band_h - icon.height() as f32) / 2.0).round() as i64;
+            if let Some(plate) = plate_for(&icon, bg) {
+                let pad = (icon.width().max(icon.height()) as f32 * PLATE_PAD) as i64;
+                let (w, h) = (
+                    icon.width() as i64 + 2 * pad,
+                    icon.height() as i64 + 2 * pad,
+                );
+                fill_rounded(&mut img, (x - pad, y - pad, w, h), plate);
             }
-            Err(e) => log::warn!("ícone inválido {path}: {e}"),
+            imageops::overlay(&mut img, &*icon, x, y);
+            has_icon = true;
         }
     }
-    if !ap.text.is_empty() {
-        draw_text(&mut img, &ap.text, ap.font_size, ap.text_color, has_icon);
+    if has_text {
+        let place = text_place(ap.text_position, has_icon);
+        // Texto por cima de ícone ou imagem ganha sombra para continuar legível.
+        let shadow = has_icon && place == TextPosition::Middle;
+        draw_text(
+            &mut img,
+            &ap.text,
+            ap.font_size,
+            ap.text_color,
+            place,
+            shadow,
+        );
     }
     img
+}
+
+/// Contraste mínimo entre o ícone e o fundo da tecla; abaixo disto o ícone ganha uma placa.
+const ICON_MIN_CONTRAST: f32 = 2.0;
+/// Folga da placa em volta do ícone, em fração do lado do ícone.
+const PLATE_PAD: f32 = 0.1;
+/// Raio dos cantos da placa, em fração do lado dela.
+const PLATE_RADIUS: f32 = 0.22;
+/// Pixels com menos opacidade que isto não contam para a cor do ícone.
+const OPAQUE_ALPHA: u8 = 128;
+
+/// Luminância relativa (WCAG) de uma cor sRGB.
+fn luminance(r: u8, g: u8, b: u8) -> f32 {
+    let channel = |c: u8| {
+        let c = c as f32 / 255.0;
+        if c <= 0.039_28 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
+}
+
+fn contrast(a: f32, b: f32) -> f32 {
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// Um ícone de app ou site que some no fundo da tecla (o logo escuro do GitHub na tecla preta)
+/// ganha uma placa: clara se o ícone for escuro, escura se for claro. `None` se já se destaca.
+fn plate_for(icon: &RgbaImage, bg: RGBAColor) -> Option<RGBAColor> {
+    let opaque: Vec<f32> = icon
+        .pixels()
+        .filter(|p| p.0[3] >= OPAQUE_ALPHA)
+        .map(|p| luminance(p.0[0], p.0[1], p.0[2]))
+        .collect();
+    if opaque.is_empty() {
+        return None;
+    }
+    let icon_lum = opaque.iter().sum::<f32>() / opaque.len() as f32;
+    if contrast(icon_lum, luminance(bg.r, bg.g, bg.b)) >= ICON_MIN_CONTRAST {
+        return None;
+    }
+    let (white, black) = (contrast(icon_lum, 1.0), contrast(icon_lum, 0.0));
+    let shade = if white >= black { 255 } else { 0 };
+    Some(RGBAColor {
+        r: shade,
+        g: shade,
+        b: shade,
+        a: 255,
+    })
+}
+
+/// Quanto o degradê clareia o topo e escurece o pé da tecla (fração do caminho até branco/preto).
+const GRADIENT_SPREAD: f32 = 0.18;
+
+/// Fundo da tecla: cor chapada ou degradê vertical suave (mais claro em cima).
+pub(super) fn background(bg: RGBAColor, gradient: bool, width: u32, height: u32) -> RgbaImage {
+    if !gradient || height < 2 {
+        return RgbaImage::from_pixel(width, height, Rgba([bg.r, bg.g, bg.b, 255]));
+    }
+    let mut img = RgbaImage::new(width, height);
+    for y in 0..height {
+        // De +GRADIENT_SPREAD (clareia) no topo a −GRADIENT_SPREAD (escurece) no pé.
+        let k = GRADIENT_SPREAD * (1.0 - 2.0 * y as f32 / (height - 1) as f32);
+        let shade = |c: u8| {
+            let c = c as f32;
+            let v = if k >= 0.0 {
+                c + (255.0 - c) * k
+            } else {
+                c * (1.0 + k)
+            };
+            v.round() as u8
+        };
+        let px = Rgba([shade(bg.r), shade(bg.g), shade(bg.b), 255]);
+        for x in 0..width {
+            img.put_pixel(x, y, px);
+        }
+    }
+    img
+}
+
+/// Retângulo de cantos arredondados (x, y, largura, altura), cortado nas bordas da imagem.
+fn fill_rounded(img: &mut RgbaImage, rect: (i64, i64, i64, i64), color: RGBAColor) {
+    let r = (rect.2.min(rect.3) as f32 * PLATE_RADIUS).max(1.0);
+    fill_round_rect(img, rect, r, color);
+}
+
+/// Retângulo (x, y, largura, altura) com cantos de raio `r`, suavizado e cortado nas bordas.
+pub(super) fn fill_round_rect(
+    img: &mut RgbaImage,
+    (x, y, w, h): (i64, i64, i64, i64),
+    r: f32,
+    color: RGBAColor,
+) {
+    for py in y.max(0)..(y + h).min(img.height() as i64) {
+        for px in x.max(0)..(x + w).min(img.width() as i64) {
+            // Distância até o retângulo encolhido pelo raio: dentro dele, ou a até `r` dele.
+            let dx = (x as f32 + r - (px as f32 + 0.5)).max(px as f32 + 0.5 - (x + w) as f32 + r);
+            let dy = (y as f32 + r - (py as f32 + 0.5)).max(py as f32 + 0.5 - (y + h) as f32 + r);
+            let outside = dx.max(0.0).hypot(dy.max(0.0));
+            let coverage = (r - outside + 0.5).clamp(0.0, 1.0);
+            if coverage > 0.0 {
+                blend(img.get_pixel_mut(px as u32, py as u32), color, coverage);
+            }
+        }
+    }
 }
 
 /// Gera o JPEG enviado ao display: rotação e espelhamento exigidos pelo hardware (rot90 + espelho H/V).
 pub fn render_button_frame(button: &ButtonConfig, width: u32, height: u32) -> Vec<u8> {
     encode_frame(&render_rgba(button, width, height))
+}
+
+/// Quanto a imagem encolhe enquanto a tecla está apertada (a tecla "afunda").
+const PRESSED_SCALE: f32 = 0.86;
+
+/// A tecla apertada: a imagem `full` dela, menor e centrada sobre preto, como um botão que afundou.
+pub fn pressed(full: &RgbaImage) -> RgbaImage {
+    let (width, height) = full.dimensions();
+    let (w, h) = (
+        ((width as f32) * PRESSED_SCALE).round() as u32,
+        ((height as f32) * PRESSED_SCALE).round() as u32,
+    );
+    let small = imageops::resize(full, w, h, imageops::FilterType::Triangle);
+    let mut img = RgbaImage::from_pixel(width, height, Rgba([0, 0, 0, 255]));
+    imageops::overlay(
+        &mut img,
+        &small,
+        i64::from((width - w) / 2),
+        i64::from((height - h) / 2),
+    );
+    img
 }
 
 /// Imagem de calibração: borda colorida por lado, régua de 10 em 10 px e cruz central.
@@ -280,13 +621,45 @@ pub fn calibration_rgba(size: u32) -> RgbaImage {
     img
 }
 
-/// Aplica a rotação do hardware e codifica em JPEG.
+/// Maior JPEG enviado ao aparelho: três pacotes de 1 KB. Uma captura USB do app oficial mostra que
+/// ele nunca manda imagem maior que ~2,9 KB, e imagens de 4 pacotes em sequência fizeram a tela de
+/// um AKP153E `0300:3010` voltar ao logo de inicialização (bodyboarder2528/opendeck-akp153e-sac,
+/// `bridge.cs`, 28-10-2026).
+pub const MAX_JPEG_BYTES: usize = 3 * 1024;
+/// Qualidade mínima ao encolher o JPEG para caber; abaixo disso os blocos aparecem demais.
+const MIN_JPEG_QUALITY: u8 = 30;
+const JPEG_QUALITY_STEP: u8 = 8;
+
+/// Aplica a rotação do hardware e codifica em JPEG, baixando a qualidade até caber em
+/// `MAX_JPEG_BYTES` (ou chegar à mínima).
 pub fn encode_frame(img: &RgbaImage) -> Vec<u8> {
     // rot90 seguido de espelho horizontal e vertical (= rot180) equivale a rot270.
     let img = imageops::rotate270(img);
     let rgb = image::DynamicImage::ImageRgba8(img).to_rgb8();
+    let mut quality = JPEG_QUALITY;
+    let mut jpeg = encode_jpeg(&rgb, quality);
+    while jpeg.len() > MAX_JPEG_BYTES && quality > MIN_JPEG_QUALITY {
+        quality = quality
+            .saturating_sub(JPEG_QUALITY_STEP)
+            .max(MIN_JPEG_QUALITY);
+        jpeg = encode_jpeg(&rgb, quality);
+    }
+    // Imagem muito cheia de detalhe (foto, ruído): suaviza até caber, na qualidade mínima.
+    for sigma in BLUR_STEPS {
+        if jpeg.len() <= MAX_JPEG_BYTES {
+            break;
+        }
+        jpeg = encode_jpeg(&imageops::blur(&rgb, sigma), MIN_JPEG_QUALITY);
+    }
+    jpeg
+}
+
+/// Desfoques tentados, em ordem, quando nem a qualidade mínima faz a imagem caber.
+const BLUR_STEPS: [f32; 4] = [0.8, 1.5, 2.5, 4.0];
+
+fn encode_jpeg(rgb: &image::RgbImage, quality: u8) -> Vec<u8> {
     let mut out = Vec::new();
-    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, JPEG_QUALITY);
+    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality);
     match enc.encode(
         rgb.as_raw(),
         rgb.width(),
@@ -302,119 +675,4 @@ pub fn encode_frame(img: &RgbaImage) -> Vec<u8> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn frame_is_a_valid_jpeg_under_64k() {
-        let f = render_button_frame(&ButtonConfig::blank(), 85, 85);
-        assert_eq!(&f[..2], &[0xFF, 0xD8]);
-        assert!(f.len() < 65_535);
-        let img = image::load_from_memory(&f).unwrap();
-        assert_eq!((img.width(), img.height()), (85, 85));
-    }
-
-    fn blank_pixels() -> RgbaImage {
-        render_rgba(&ButtonConfig::blank(), 40, 40)
-    }
-
-    #[test]
-    fn text_changes_pixels_and_stays_inside_the_frame() {
-        let mut b = ButtonConfig::blank();
-        b.appearance.text = "Play".into();
-        let with_text = render_rgba(&b, 40, 40);
-        assert_eq!(with_text.dimensions(), (40, 40));
-        assert_ne!(with_text.as_raw(), blank_pixels().as_raw());
-    }
-
-    #[test]
-    fn long_text_is_shrunk_to_fit() {
-        let mut b = ButtonConfig::blank();
-        b.appearance.text = "Texto muito comprido para caber".into();
-        b.appearance.font_size = 40.0;
-        let img = render_rgba(&b, 40, 40);
-        assert_ne!(img.as_raw(), blank_pixels().as_raw());
-    }
-
-    #[test]
-    fn icon_is_drawn_and_missing_icon_is_ignored() {
-        let path = std::env::temp_dir().join(format!("akp_icon_{}.png", std::process::id()));
-        RgbaImage::from_pixel(8, 8, Rgba([255, 0, 0, 255]))
-            .save(&path)
-            .unwrap();
-        let mut b = ButtonConfig::blank();
-        b.appearance.icon_path = Some(path.display().to_string());
-        let center = render_rgba(&b, 40, 40).get_pixel(20, 20).0;
-        let _ = std::fs::remove_file(&path);
-        assert_eq!(center[0], 255);
-        b.appearance.icon_path = Some("nao_existe.png".into());
-        assert_eq!(render_rgba(&b, 40, 40).as_raw(), blank_pixels().as_raw());
-    }
-
-    #[test]
-    fn toggled_state_uses_the_toggled_appearance() {
-        let mut b = ButtonConfig::blank();
-        let mut lit = b.appearance.clone();
-        lit.background = RGBAColor {
-            r: 9,
-            g: 99,
-            b: 199,
-            a: 255,
-        };
-        b.toggled_appearance = Some(lit);
-        b.toggle_state = true;
-        assert_eq!(render_rgba(&b, 10, 10).get_pixel(1, 1).0, [9, 99, 199, 255]);
-    }
-
-    #[test]
-    fn builtin_icon_is_drawn_in_the_text_color() {
-        let mut b = ButtonConfig::blank();
-        b.appearance.background = RGBAColor {
-            r: 0,
-            g: 0,
-            b: 0,
-            a: 255,
-        };
-        b.appearance.text_color = RGBAColor {
-            r: 255,
-            g: 255,
-            b: 255,
-            a: 255,
-        };
-        b.appearance.icon = Some("play".into());
-        let lit = render_rgba(&b, 60, 60)
-            .pixels()
-            .filter(|p| p.0[0] > 128)
-            .count();
-        assert!(lit > 40, "poucos pixels acesos: {lit}");
-        b.appearance.icon = Some("nao-existe".into());
-        assert_eq!(
-            render_rgba(&b, 60, 60)
-                .pixels()
-                .filter(|p| p.0[0] > 128)
-                .count(),
-            0
-        );
-    }
-
-    #[test]
-    fn icon_and_text_fit_together_in_a_small_frame() {
-        let mut b = ButtonConfig::blank();
-        b.appearance.icon = Some("volup".into());
-        b.appearance.text = "Vol +".into();
-        assert_eq!(render_button_frame(&b, 85, 85)[..2], [0xFF, 0xD8]);
-    }
-
-    #[test]
-    fn background_color_is_rendered() {
-        let mut b = ButtonConfig::blank();
-        b.appearance.background = RGBAColor {
-            r: 200,
-            g: 10,
-            b: 10,
-            a: 255,
-        };
-        let px = render_rgba(&b, 10, 10).get_pixel(5, 5).0;
-        assert_eq!(px, [200, 10, 10, 255]);
-    }
-}
+mod tests;

@@ -1,14 +1,23 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! AKP153E: um executável, dois modos. Serviço (`--background`, dono do USB) e editor (`--editor`).
+#[cfg(test)]
+mod architecture_tests;
 mod cli;
 mod config;
+mod device;
 mod editor;
 mod engine;
+mod error;
+#[cfg(test)]
+mod fuzz_tests;
 mod graphics;
 mod mixer;
+mod obs;
 mod platform;
 mod service;
 mod strings;
+mod sync;
+mod telemetry;
 #[cfg(test)]
 mod test_support;
 mod usb;
@@ -22,7 +31,17 @@ fn main() -> eframe::Result {
         usb::probe();
         return Ok(());
     }
-    cli::init_logging();
+    let mode = if has("--editor") {
+        telemetry::Mode::Editor
+    } else if ["--autostart", "--selftest", "--run-action"]
+        .iter()
+        .any(|f| has(f))
+    {
+        telemetry::Mode::Cli
+    } else {
+        telemetry::Mode::Service
+    };
+    cli::init_logging(mode);
     let value_of = |flag: &str| {
         args.iter()
             .position(|a| a == flag)
@@ -30,6 +49,10 @@ fn main() -> eframe::Result {
     };
     if has("--autostart") {
         shell::set_autostart(value_of("--autostart").is_some_and(|v| v == "on"));
+        return Ok(());
+    }
+    if has("--selftest") {
+        cli::selftest_cli();
         return Ok(());
     }
     if has("--run-action") {

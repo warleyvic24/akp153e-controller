@@ -1,41 +1,30 @@
-//! Bandeja de ações e palco central (o aparelho desenhado com as teclas).
-use super::{checks, is_blank, key_view, widgets, App, TAB_GAP};
+//! Palco central: as abas de página, o aparelho desenhado com as teclas e os atalhos.
+use super::device_view;
+use super::{banner, checks, is_blank, key_view, widgets, App};
 use crate::config::schema::{ButtonAction, ButtonConfig};
 use crate::editor::action_ui::Targets;
-use crate::editor::library::Preset;
 use crate::editor::theme::{self, Palette};
 use crate::editor::tokens::{radius, space, text};
 use crate::service::runtime;
 use crate::strings::{t, tf};
 use eframe::egui::{
-    self, pos2, vec2, Align, Color32, Frame, Layout, Margin, Rect, RichText, Rounding, Sense,
-    Stroke, Ui,
+    self, pos2, vec2, Color32, CornerRadius, Frame, Margin, Rect, RichText, Sense, Stroke, Ui,
 };
 
-const TRAY_CARD: egui::Vec2 = egui::Vec2::new(104.0, 64.0);
-const TRAY_MARGIN: (f32, f32) = (18.0, 10.0);
-const TRAY_ICON_SIZE: f32 = 24.0;
-const TRAY_HOVER_TINT: f32 = 0.10;
-const SEARCH_WIDTH: f32 = 200.0;
 const STAGE_MARGIN: f32 = 16.0;
-const STAGE_FOOTER_HEIGHT: f32 = 30.0;
-const GUIDE_HEIGHT: f32 = 120.0;
-const OFFLINE_BANNER_HEIGHT: f32 = 60.0;
-const KEY_MIN: f32 = 48.0;
-// A imagem da tecla tem o tamanho do display (100 px); acima de ~1,4x ela fica borrada.
-const KEY_MAX: f32 = 140.0;
-const DEVICE_MAX_WIDTH: f32 = 780.0;
-const DEVICE_PAD: f32 = 24.0;
-const DEVICE_GAP: f32 = 12.0;
+const PAGE_TABS_HEIGHT: f32 = 40.0;
+// Título, três passos de uma linha e os modelos, com margens; medido na tela.
+const GUIDE_HEIGHT: f32 = 210.0;
+const BANNER_HEIGHT: f32 = 60.0;
+const BADGE_STROKE: f32 = 1.0;
 const BEZEL_INSET: f32 = 8.0;
 const SCREEN_RADIUS: f32 = 16.0;
-const LED_SIZE: egui::Vec2 = egui::Vec2::new(34.0, 3.0);
-const LED_TOP: f32 = 9.0;
-const LED_HALO: f32 = 3.0;
-const LED_HALO_RADIUS: f32 = 4.0;
-const LED_RADIUS: f32 = 2.0;
+const GUIDE_ICON: f32 = 18.0;
+const DEVICE_SHADOW_ALPHA: u8 = 90;
+const BEZEL_SHEEN_ALPHA: u8 = 6;
+const BEZEL_RIM_ALPHA: u8 = 22;
 
-/// O que está sendo arrastado: uma ação da bandeja ou o conteúdo de uma tecla.
+/// O que está sendo arrastado: uma ação da biblioteca ou o conteúdo de uma tecla.
 #[derive(Clone, Copy)]
 pub(crate) enum Dragged {
     Preset(usize),
@@ -47,22 +36,33 @@ pub(crate) enum Dragged {
 struct DeviceEvents {
     dropped: Option<(usize, usize)>,
     swapped: Option<(usize, usize)>,
+    /// Tecla sob o ponteiro (para onde vai um arquivo de imagem solto na janela).
+    under_pointer: Option<usize>,
+    /// Duplo clique numa tecla que leva a uma página: abrir essa página (é como se entra numa pasta).
+    open_page: Option<u64>,
 }
 
-/// Lado da tecla que cabe no espaço livre (entre `KEY_MIN` e `KEY_MAX`).
-fn fit_key_size(avail_w: f32, avail_h: f32, rows: usize, cols: usize) -> f32 {
-    let (r, c) = (rows as f32, cols as f32);
-    let by_width = (avail_w.min(DEVICE_MAX_WIDTH) - 2.0 * DEVICE_PAD - (c - 1.0) * DEVICE_GAP) / c;
-    let by_height = (avail_h - 2.0 * DEVICE_PAD - (r - 1.0) * DEVICE_GAP) / r;
-    by_width.min(by_height).clamp(KEY_MIN, KEY_MAX)
-}
-
-fn device_size(key: f32, rows: usize, cols: usize) -> egui::Vec2 {
-    let (r, c) = (rows as f32, cols as f32);
-    vec2(
-        2.0 * DEVICE_PAD + c * key + (c - 1.0) * DEVICE_GAP,
-        2.0 * DEVICE_PAD + r * key + (r - 1.0) * DEVICE_GAP,
-    )
+/// Selo na ponta direita da fileira de páginas quando o modelo ainda não foi provado por ninguém.
+fn experimental_badge(ui: &Ui, row: Rect, pal: &Palette) {
+    let text = t("Experimental");
+    let font = egui::FontId::proportional(text::CAPTION);
+    let galley = ui.painter().layout_no_wrap(text.into(), font, pal.fg);
+    let pad = vec2(space::SM, space::XS);
+    let size = galley.size() + 2.0 * pad;
+    let badge = Rect::from_min_size(
+        pos2(row.right() - size.x, row.center().y - size.y / 2.0),
+        size,
+    );
+    // Texto e contorno na cor do texto: o contraste com o fundo já é o testado em `theme.rs`.
+    ui.painter().rect_stroke(
+        badge,
+        CornerRadius::from(radius::PILL),
+        Stroke::new(BADGE_STROKE, pal.fg),
+        egui::StrokeKind::Inside,
+    );
+    ui.painter().galley(badge.min + pad, galley, pal.fg);
+    ui.interact(badge, ui.scope_id().with("experimental"), Sense::hover())
+        .on_hover_text(t("Este modelo ainda não foi provado num aparelho de verdade: teclas trocadas ou tela apagada podem acontecer."));
 }
 
 /// Nome que o leitor de tela anuncia: posição, o que a tecla mostra, se precisa de ajuste e se
@@ -85,291 +85,238 @@ fn key_widget_info(
     if let Some(problem) = problem {
         name = format!("{name}. {}", t(problem));
     }
-    egui::WidgetInfo::selected(egui::WidgetType::Button, true, selected, name)
+    egui::WidgetInfo::selected(egui::Role::Button, true, selected, name)
 }
 
-/// Corpo do aparelho: moldura, tela, aro interno e o LED de conexão.
-fn paint_device_body(p: &egui::Painter, rect: Rect, pal: &Palette, accent: Color32, on: bool) {
+/// Dica ao apontar uma tecla configurada: o nome e o que ela faz (teclas só com ícone não dizem).
+fn key_tooltip(b: &ButtonConfig, targets: &Targets) -> Option<String> {
+    if is_blank(b) {
+        return None;
+    }
+    let name = super::inspector::key_title(b);
+    let what = super::summary::action_summary(&b.action, targets);
+    match (name, what) {
+        (Some(name), Some(what)) if name != what => Some(format!("{name}\n{what}")),
+        (Some(one), _) | (None, Some(one)) => Some(one),
+        (None, None) => None,
+    }
+}
+
+/// Corpo do aparelho: moldura, tela e aro interno (a conexão está no selo da barra e no aviso).
+fn paint_device_body(p: &egui::Painter, rect: Rect, pal: &Palette) {
     let screen = rect.shrink(BEZEL_INSET);
-    let outer = Rounding::same(radius::DEVICE);
-    let inner = Rounding::same(SCREEN_RADIUS);
+    let outer = CornerRadius::from(radius::DEVICE);
+    let inner = CornerRadius::from(SCREEN_RADIUS);
+    // Sombra de contato (some no preto, dá chão ao aparelho no tema claro).
+    p.add(
+        egui::epaint::Shadow {
+            offset: [0, 18],
+            blur: 48,
+            spread: 0,
+            color: Color32::from_black_alpha(DEVICE_SHADOW_ALPHA),
+        }
+        .as_shape(rect, outer),
+    );
     p.rect_filled(rect, outer, pal.bezel);
+    // Metade de cima um tom mais clara: luz vinda de cima, como alumínio escovado.
+    let top = Rect::from_min_max(rect.min, pos2(rect.max.x, rect.center().y));
+    let r = radius::DEVICE as u8;
+    p.rect_filled(
+        top,
+        CornerRadius {
+            nw: r,
+            ne: r,
+            sw: 0,
+            se: 0,
+        },
+        Color32::from_white_alpha(BEZEL_SHEEN_ALPHA),
+    );
     p.rect_filled(screen, inner, pal.device);
     p.rect_stroke(
         screen,
         inner,
         Stroke::new(1.0_f32, Color32::from_black_alpha(160)),
+        egui::StrokeKind::Outside,
     );
+    // Filete claro na borda: separa o aparelho do fundo preto sem brilho colorido (o brilho
+    // do destaque é reservado à tecla selecionada).
     p.rect_stroke(
         rect,
         outer,
-        Stroke::new(1.5_f32, accent.gamma_multiply(0.4)),
+        Stroke::new(1.0_f32, Color32::from_white_alpha(BEZEL_RIM_ALPHA)),
+        egui::StrokeKind::Inside,
     );
-    let led = if on { accent } else { pal.bad };
-    let led_rect = Rect::from_center_size(pos2(rect.center().x, rect.top() + LED_TOP), LED_SIZE);
-    p.rect_filled(
-        led_rect.expand(LED_HALO),
-        Rounding::same(LED_HALO_RADIUS),
-        led.gamma_multiply(0.25),
-    );
-    p.rect_filled(led_rect, Rounding::same(LED_RADIUS), led);
 }
 
-/// Cartão da bandeja: ícone e nome da ação, com tinta ao passar o mouse.
-fn tray_card(ui: &mut Ui, p: &Preset, pal: &Palette, accent: Color32) -> egui::Response {
-    let label = t(p.label);
-    let (rect, resp) = ui.allocate_exact_size(TRAY_CARD, Sense::click_and_drag());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
-    let ink = theme::ink(accent, pal);
-    let hovered = resp.hovered();
-    let fill = if hovered {
-        theme::mix(pal.raise, accent, TRAY_HOVER_TINT)
-    } else {
-        pal.raise
-    };
-    let painter = ui.painter();
-    let round = Rounding::same(radius::CARD);
-    painter.rect_filled(rect, round, fill);
-    let border = if hovered { ink } else { pal.control };
-    painter.rect_stroke(rect, round, Stroke::new(1.0_f32, border));
-    let icon_at = pos2(rect.center().x, rect.top() + TRAY_ICON_SIZE);
-    widgets::paint_icon(painter, icon_at, TRAY_ICON_SIZE, p.icon, ink);
-    painter.text(
-        pos2(rect.center().x, rect.bottom() - 11.0),
-        egui::Align2::CENTER_CENTER,
-        label,
-        egui::FontId::proportional(text::BODY - 1.0),
-        pal.fg,
-    );
-    resp.on_hover_cursor(egui::CursorIcon::Grab)
+/// Deslize da grade ao trocar de página (vem do lado da página nova) e a escala da tecla apertada.
+const SLIDE_TIME: f32 = 0.16;
+const SLIDE_SHARE: f32 = 0.6;
+const PRESS_TIME: f32 = 0.08;
+const PRESSED_SCALE: f32 = 0.86;
+
+/// Animação da troca de página no palco.
+#[derive(Default)]
+pub(super) struct PageSlide {
+    page: Option<(usize, usize)>,
+    start: Option<std::time::Instant>,
+    dir: f32,
 }
 
-/// Cartão final da bandeja: cria uma ação de atalho em branco para o usuário montar.
-fn custom_card(ui: &mut Ui, pal: &Palette, accent: Color32) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(TRAY_CARD, Sense::click());
-    resp.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, t("Ação personalizada"))
-    });
-    let ink = theme::ink(accent, pal);
-    let border = if resp.hovered() { ink } else { pal.control };
-    let painter = ui.painter();
-    let round = Rounding::same(radius::CARD);
-    painter.rect_stroke(rect, round, Stroke::new(1.0_f32, border));
-    painter.text(
-        pos2(rect.center().x, rect.top() + TRAY_ICON_SIZE),
-        egui::Align2::CENTER_CENTER,
-        "+",
-        egui::FontId::monospace(text::DISPLAY),
-        ink,
-    );
-    painter.text(
-        pos2(rect.center().x, rect.bottom() - 11.0),
-        egui::Align2::CENTER_CENTER,
-        t("Personalizada"),
-        egui::FontId::proportional(text::CAPTION),
-        pal.fg,
-    );
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+impl PageSlide {
+    /// Deslocamento x (em teclas) e opacidade da grade neste quadro para a página `page`
+    /// (perfil, página).
+    fn frame(&mut self, page: (usize, usize)) -> (f32, f32) {
+        if self.page != Some(page) {
+            if let Some(old) = self.page {
+                self.start = Some(std::time::Instant::now());
+                // Mesma página em outro perfil: entra pela direita.
+                self.dir = if page.0 == old.0 && page.1 < old.1 {
+                    -1.0
+                } else {
+                    1.0
+                };
+            }
+            self.page = Some(page);
+        }
+        let Some(start) = self.start else {
+            return (0.0, 1.0);
+        };
+        let t = (start.elapsed().as_secs_f32() / SLIDE_TIME).min(1.0);
+        if t >= 1.0 {
+            self.start = None;
+        }
+        // Desacelera no fim (ease-out cúbico).
+        let eased = 1.0 - (1.0 - t).powi(3);
+        ((1.0 - eased) * self.dir * SLIDE_SHARE, eased)
+    }
 }
 
-/// Minúsculas e sem acento, para "musica" achar "Música".
-fn fold(s: &str) -> String {
-    s.to_lowercase()
-        .chars()
-        .map(|c| match c {
-            'á' | 'à' | 'â' | 'ã' | 'ä' => 'a',
-            'é' | 'è' | 'ê' | 'ë' => 'e',
-            'í' | 'ì' | 'î' | 'ï' => 'i',
-            'ó' | 'ò' | 'ô' | 'õ' | 'ö' => 'o',
-            'ú' | 'ù' | 'û' | 'ü' => 'u',
-            'ç' => 'c',
-            other => other,
+/// Atalhos do palco (tecla e o que faz).
+const SHORTCUTS: [(&str, &str); 11] = [
+    ("Del", "limpar"),
+    ("Ctrl C", "copiar"),
+    ("Ctrl V", "colar"),
+    ("Arraste", "trocar teclas"),
+    ("Ctrl Z", "desfazer"),
+    ("Setas", "andar entre as teclas"),
+    ("Alt Setas", "mover a tecla"),
+    ("Ctrl F", "buscar ação"),
+    ("Ctrl 1 2 3", "tocar, segurar, 2 toques"),
+    ("F6", "voltar às teclas"),
+    ("Ctrl ,", "preferências"),
+];
+
+/// Tecla vizinha de `from` na direção `dir` (um dos quatro eixos), pelos centros das teclas:
+/// a mais próxima à frente, preferindo a da mesma fileira ou coluna.
+pub(crate) fn neighbor(keys: &[Rect], from: usize, dir: egui::Vec2) -> Option<usize> {
+    let origin = keys.get(from)?.center();
+    let min_step = keys[from].width().min(keys[from].height()) / 2.0;
+    keys.iter()
+        .enumerate()
+        .filter(|(i, _)| *i != from)
+        .filter_map(|(i, r)| {
+            let d = r.center() - origin;
+            let along = d.x * dir.x + d.y * dir.y;
+            let across = (d.x * dir.y - d.y * dir.x).abs();
+            (along >= min_step).then_some((i, along + 2.0 * across))
         })
-        .collect()
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(i, _)| i)
 }
 
-/// A busca (já em `fold`) casa com o nome ou a categoria, em português ou no idioma da interface.
-fn search_matches(folded_query: &str, texts: &[&str]) -> bool {
-    texts.iter().any(|s| fold(s).contains(folded_query))
+/// Os atalhos num balão, atrás do "?" da barra (à vista seriam ruído permanente).
+pub(super) fn shortcuts_button(ui: &mut Ui, pal: &Palette) {
+    let resp = widgets::icon_button(
+        ui,
+        "lucide:circle-question-mark",
+        "Atalhos do teclado",
+        true,
+        pal,
+    );
+    egui::Popup::from_toggle_button_response(&resp).show(|ui| {
+        egui::Grid::new("shortcuts")
+            .spacing(vec2(space::MD, space::SM))
+            .show(ui, |ui| {
+                for (key, what) in SHORTCUTS {
+                    widgets::kbd(ui, t(key), pal);
+                    ui.label(t(what));
+                    ui.end_row();
+                }
+            });
+    });
 }
 
 /// Passo a passo para quem abre uma página sem nenhuma tecla configurada.
-fn empty_guide(ui: &mut Ui, pal: &Palette, accent: Color32, width: f32) {
+/// Devolve o ponto de partida escolhido (índice em `templates::TEMPLATES`), se algum.
+fn empty_guide(ui: &mut Ui, pal: &Palette, accent: Color32, width: f32) -> Option<usize> {
     let ink = theme::ink(accent, pal);
-    ui.set_max_width(width);
-    Frame::none()
-        .fill(pal.raise)
-        .stroke(Stroke::new(1.0_f32, pal.control))
-        .rounding(Rounding::same(radius::CARD))
-        .inner_margin(Margin::same(space::MD))
-        .show(ui, |ui| {
-            ui.label(
-                RichText::new(t("COMECE POR AQUI"))
-                    .font(theme::display_font(text::CAPTION))
-                    .color(pal.muted),
-            );
-            let steps = [
-                "Clique numa tecla do aparelho",
-                "Escolha uma ação na bandeja abaixo, ou arraste-a até a tecla",
-                "Ajuste texto, cor e ícone no painel à direita",
-            ];
-            for (n, step) in steps.iter().enumerate() {
+    let mut chosen = None;
+    // Da largura do aparelho e alinhado à esquerda, como as páginas, não ao centro do palco.
+    ui.allocate_ui(vec2(width, 0.0), |ui| {
+        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+            widgets::card(ui, pal, |ui| {
+                ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("{}", n + 1)).monospace().color(ink));
-                    ui.label(t(step));
+                    widgets::icon(ui, "lucide:sparkles", GUIDE_ICON, ink);
+                    ui.label(
+                        RichText::new(t("Comece por aqui"))
+                            .size(text::BODY_LG)
+                            .strong(),
+                    );
                 });
-            }
+                let steps = [
+                    "Clique numa tecla do aparelho",
+                    "Escolha o que ela faz em Ações",
+                    "Ajuste texto, cor e ícone no painel à direita",
+                ];
+                for (n, step) in steps.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(format!("{}", n + 1)).monospace().color(ink));
+                        ui.label(t(step));
+                    });
+                }
+                ui.add_space(space::SM);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(t("Ou comece com uma página pronta:"));
+                    for (i, template) in super::templates::TEMPLATES.iter().enumerate() {
+                        if widgets::pill(ui, template.name, false, accent, pal).clicked() {
+                            chosen = Some(i);
+                        }
+                    }
+                });
+            });
         });
+    });
+    chosen
 }
 
 impl App {
-    /// Bandeja de ações: categorias, busca e cartões que se aplicam por clique ou arrasto.
-    pub(crate) fn tray(
-        &mut self,
-        ctx: &egui::Context,
-        g: &mut runtime::Shared,
-        pal: &Palette,
-        accent: Color32,
-    ) {
-        let cats = self.tray_categories();
-        let mut picked = None;
-        let mut custom = false;
-        let frame = Frame::none()
-            .fill(pal.bg)
-            .inner_margin(Margin::symmetric(TRAY_MARGIN.0, TRAY_MARGIN.1));
-        egui::TopBottomPanel::bottom("tray")
-            .frame(frame)
-            .show(ctx, |ui| {
-                self.tray_header(ui, &cats, pal, accent);
-                let shown = self.visible_presets(&cats);
-                if shown.is_empty() {
-                    let msg = format!(
-                        "Nenhuma ação encontrada para “{}”. Limpe a busca para ver todas.",
-                        self.query
-                    );
-                    ui.label(RichText::new(msg).color(pal.muted));
-                    return;
-                }
-                // Barra de rolagem sólida: a flutuante some e esconde que há mais cartões.
-                ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
-                (picked, custom) = self.tray_cards(ui, ctx, &shown, pal, accent);
-            });
-        if let Some(i) = picked {
-            self.apply_preset(g, self.selected, i);
-        }
-        if custom {
-            self.apply_custom_action(g);
-        }
-    }
-
-    /// Cartões rolantes da bandeja. Devolve a ação clicada e se "Personalizada" foi clicada.
-    fn tray_cards(
-        &self,
-        ui: &mut Ui,
-        ctx: &egui::Context,
-        shown: &[usize],
-        pal: &Palette,
-        accent: Color32,
-    ) -> (Option<usize>, bool) {
-        let (mut picked, mut custom) = (None, false);
-        egui::ScrollArea::horizontal().show(ui, |ui| {
-            ui.horizontal(|ui| {
-                for &i in shown {
-                    let resp = tray_card(ui, &self.presets[i], pal, accent);
-                    if resp.clicked() {
-                        picked = Some(i);
-                    }
-                    if resp.drag_started() {
-                        egui::DragAndDrop::set_payload(ctx, Dragged::Preset(i));
-                    }
-                }
-                if self.query.is_empty() {
-                    custom = custom_card(ui, pal, accent).clicked();
-                }
-            });
-        });
-        (picked, custom)
-    }
-
-    fn tray_categories(&self) -> Vec<&'static str> {
-        let mut cats: Vec<&'static str> = Vec::new();
-        for p in &self.presets {
-            if !cats.contains(&p.category) {
-                cats.push(p.category);
-            }
-        }
-        cats
-    }
-
-    fn tray_header(&mut self, ui: &mut Ui, cats: &[&'static str], pal: &Palette, accent: Color32) {
-        ui.horizontal(|ui| {
-            for (i, c) in cats.iter().enumerate() {
-                let on = i == self.tray_cat && self.query.is_empty();
-                if widgets::tab(ui, &t(c).to_uppercase(), on, accent, pal).clicked() {
-                    self.tray_cat = i;
-                    self.query.clear();
-                }
-                ui.add_space(TAB_GAP);
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let search = ui.add(
-                    egui::TextEdit::singleline(&mut self.query)
-                        .hint_text(widgets::hint("Buscar ação", pal))
-                        .desired_width(SEARCH_WIDTH),
-                );
-                widgets::name(&search, "Buscar ação");
-            });
-        });
-    }
-
-    /// Índices das ações a mostrar: a categoria ativa, ou o resultado da busca.
-    fn visible_presets(&self, cats: &[&'static str]) -> Vec<usize> {
-        let q = fold(self.query.trim());
-        self.presets
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| {
-                if q.is_empty() {
-                    Some(&p.category) == cats.get(self.tray_cat)
-                } else {
-                    search_matches(&q, &[p.label, t(p.label), p.category, t(p.category)])
-                }
-            })
-            .map(|(i, _)| i)
-            .collect()
-    }
-
-    /// "Ação personalizada": a tecla selecionada vira um atalho vazio e o inspetor abre na aba Ação.
-    fn apply_custom_action(&mut self, g: &mut runtime::Shared) {
-        let Some(b) = g.cfg.page_mut().buttons.get_mut(self.selected) else {
-            return;
-        };
-        b.action = ButtonAction::Hotkey { keys: vec![] };
-        self.tab = 1;
-        self.touch();
-    }
-
-    /// Centro: o aparelho desenhado com as teclas, e o guia ou a dica logo abaixo.
     pub(crate) fn stage(
         &mut self,
-        ctx: &egui::Context,
+        root: &mut egui::Ui,
         g: &mut runtime::Shared,
         pal: &Palette,
         accent: Color32,
     ) {
-        let frame = Frame::none()
+        let ctx = &root.ctx().clone();
+        let frame = Frame::NONE
             .fill(pal.bg)
-            .inner_margin(Margin::same(STAGE_MARGIN));
+            .inner_margin(Margin::same(STAGE_MARGIN as i8));
         let mut events = DeviceEvents::default();
-        egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
-            egui::ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    ui.vertical_centered(|ui| {
-                        events = self.device_column(ui, ctx, g, pal, accent);
-                    })
-                });
+        let shown = egui::CentralPanel::default().frame(frame).show(root, |ui| {
+            widgets::scroll_area(ui, pal, |ui| {
+                ui.vertical_centered(|ui| {
+                    events = self.device_column(ui, ctx, g, pal, accent);
+                })
+            });
         });
+        widgets::landmark(
+            ctx,
+            shown.response.id,
+            egui::accesskit::Role::Main,
+            "Aparelho",
+        );
+        self.apply_dropped_files(ctx, g, events.under_pointer);
         self.apply_device_events(g, events);
     }
 
@@ -377,38 +324,73 @@ impl App {
         &mut self,
         ui: &mut Ui,
         ctx: &egui::Context,
-        g: &runtime::Shared,
+        g: &mut runtime::Shared,
         pal: &Palette,
         accent: Color32,
     ) -> DeviceEvents {
         let page_blank = g.cfg.page().buttons.iter().all(is_blank);
-        let mut reserved = STAGE_FOOTER_HEIGHT;
-        if !g.connected {
-            reserved += OFFLINE_BANNER_HEIGHT;
-        }
-        if page_blank {
-            reserved += GUIDE_HEIGHT;
-        }
-        let avail_h = ui.available_height() - reserved;
-        if !g.connected {
-            self.offline_banner(ui, pal);
-        }
-        let (rows, cols) = (g.cfg.page().rows, g.cfg.page().cols);
-        let key = fit_key_size(ui.available_width(), avail_h, rows, cols);
-        let (rect, _) = ui.allocate_exact_size(device_size(key, rows, cols), Sense::hover());
-        paint_device_body(ui.painter(), rect, pal, accent, g.connected);
-        let events = self.draw_keys(ui, ctx, g, rect, key, pal, accent);
-        ui.add_space(space::SM - 2.0);
-        if page_blank {
-            empty_guide(ui, pal, accent, rect.width());
+        let warning = banner::warning(g);
+        let banner = if warning.is_some() {
+            BANNER_HEIGHT
         } else {
-            let hint = "Clique para editar · arraste uma ação da bandeja · arraste entre teclas para trocar";
-            ui.label(
-                RichText::new(t(hint))
-                    .monospace()
-                    .size(text::CAPTION)
-                    .color(pal.muted),
+            0.0
+        };
+        let below = if page_blank {
+            space::MD + GUIDE_HEIGHT
+        } else {
+            0.0
+        };
+        let above = banner + PAGE_TABS_HEIGHT + space::SM;
+        let Some(model) = device_view::model_for(&g.cfg.page().model) else {
+            return DeviceEvents::default();
+        };
+        let key = device_view::fit_key_size(
+            model,
+            ui.available_width(),
+            ui.available_height() - above - below,
+        );
+        let layout = device_view::layout(model, key);
+        let device = layout.size;
+        // Centraliza na vertical o bloco inteiro (aviso, páginas, aparelho e o que vem abaixo).
+        ui.add_space(((ui.available_height() - above - device.y - below) / 2.0).max(0.0));
+        if let Some(warning) = warning {
+            banner::show(ui, pal, &warning, device.x);
+        }
+        // As páginas pertencem ao aparelho: ficam coladas a ele, alinhadas à sua borda esquerda.
+        let tabs = ui
+            .allocate_ui(vec2(device.x, PAGE_TABS_HEIGHT), |ui| {
+                ui.horizontal(|ui| self.page_tabs(ui, g, pal));
+            })
+            .response
+            .rect;
+        if model.status == crate::device::Status::Experimental {
+            // A fileira encolhe ao conteúdo: o selo vai na borda direita do aparelho.
+            experimental_badge(
+                ui,
+                Rect::from_min_size(tabs.min, vec2(device.x, tabs.height())),
+                pal,
             );
+        }
+        ui.add_space(space::SM);
+        let (rect, _) = ui.allocate_exact_size(device, Sense::hover());
+        paint_device_body(ui.painter(), rect, pal);
+        let at = rect.min.to_vec2();
+        let keys: Vec<Rect> = layout.keys.iter().map(|k| k.translate(at)).collect();
+        let events = self.draw_keys(ui, ctx, g, &keys, key, pal, accent);
+        if let Some(side) = layout.strip {
+            self.side_strip(ui, g, side.translate(at), pal, accent);
+        }
+        if page_blank {
+            ui.add_space(space::MD);
+            if let Some(i) = empty_guide(ui, pal, accent, rect.width()) {
+                let template = &super::templates::TEMPLATES[i];
+                super::templates::fill(template, g.cfg.page_mut(), &self.presets);
+                self.touch();
+                self.toasts.push(
+                    tf("Página {} pronta · Ctrl+Z desfaz", &[&t(template.name)]),
+                    None,
+                );
+            }
         }
         events
     }
@@ -419,25 +401,40 @@ impl App {
         ui: &mut Ui,
         ctx: &egui::Context,
         g: &runtime::Shared,
-        rect: Rect,
+        keys: &[Rect],
         key: f32,
         pal: &Palette,
         accent: Color32,
     ) -> DeviceEvents {
         let painter = ui.painter().clone();
-        let cols = g.cfg.page().cols;
         let targets = Targets::from(&g.cfg);
         let mut events = DeviceEvents::default();
-        for i in 0..g.cfg.page().rows * cols {
-            let origin = pos2(
-                rect.left() + DEVICE_PAD + (i % cols) as f32 * (key + DEVICE_GAP),
-                rect.top() + DEVICE_PAD + (i / cols) as f32 * (key + DEVICE_GAP),
-            );
-            let kr = Rect::from_min_size(origin, vec2(key, key));
-            let resp = ui.interact(kr, ui.id().with(("key", i)), Sense::click_and_drag());
+        let page_at = (
+            g.cfg.active_profile,
+            g.cfg.profiles[g.cfg.active_profile].active_page,
+        );
+        let reduce_motion = g.cfg.ui.reduce_motion;
+        let (slide, opacity) = if reduce_motion {
+            (0.0, 1.0)
+        } else {
+            self.page_slide.frame(page_at)
+        };
+        self.key_rects = keys.to_vec();
+        let focus_key = std::mem::take(&mut self.focus_key);
+        if opacity < 1.0 {
+            ctx.request_repaint();
+        }
+        let mut painter = painter;
+        painter.set_opacity(opacity);
+        // `buttons[i]` é a tecla `i` do modelo; sobra de um lado ou do outro não é desenhada.
+        for (i, &kr) in keys.iter().enumerate().take(g.cfg.page().buttons.len()) {
+            let resp = ui.interact(kr, ui.scope_id().with(("key", i)), Sense::click_and_drag());
             let button = &g.cfg.page().buttons[i];
             let problem = checks::button_problem(button, &targets);
             resp.widget_info(|| key_widget_info(i, button, i == self.selected, problem));
+            if focus_key && i == self.selected {
+                resp.request_focus();
+            }
             // Tab e setas (navegação nativa do egui) movem o foco; a seleção o acompanha.
             if resp.has_focus() {
                 self.selected = i;
@@ -445,19 +442,49 @@ impl App {
             if resp.drag_started() && !is_blank(button) {
                 egui::DragAndDrop::set_payload(ctx, Dragged::Key(i));
             }
-            let drop_target = resp.dnd_hover_payload::<Dragged>().is_some();
-            let tex = self.key_tex.get(ctx, i, button, g.icon_px);
-            let view = key_view(button, i + 1, tex, problem.is_some());
+            let file_over = ctx.input(|inp| !inp.raw.hovered_files.is_empty())
+                && ctx
+                    .input(|inp| inp.pointer.hover_pos())
+                    .is_some_and(|p| kr.contains(p));
+            if ctx
+                .input(|inp| inp.pointer.hover_pos())
+                .is_some_and(|p| kr.contains(p))
+            {
+                events.under_pointer = Some(i);
+            }
+            let drop_target = resp.dnd_hover_payload::<Dragged>().is_some() || file_over;
+            // A prévia é a do aparelho: teclas do OBS acesas/vermelhas conforme o OBS.
+            let live = crate::obs::shown(button, &self.obs_live.state);
+            let tex = self.key_tex.get(ctx, i, &live, g.icon_px);
+            let view = key_view(button, Some(i + 1), tex, problem.is_some());
             let hot = resp.hovered() || drop_target;
-            widgets::paint_key(&painter, kr, &view, hot, i == self.selected, pal, accent);
-            let resp = match problem {
-                Some(problem) => resp.on_hover_text(t(problem)),
-                None => resp,
+            let down = if reduce_motion {
+                0.0
+            } else {
+                ctx.animate_bool_with_time(
+                    resp.id.with("down"),
+                    resp.is_pointer_button_down_on(),
+                    PRESS_TIME,
+                )
+            };
+            let shown = kr
+                .translate(vec2(slide * key, 0.0))
+                .shrink(key * (1.0 - PRESSED_SCALE) / 2.0 * down);
+            widgets::paint_key(&painter, shown, &view, hot, i == self.selected, pal, accent);
+            let resp = match (problem, key_tooltip(button, &targets)) {
+                (Some(problem), _) => resp.on_hover_text(t(problem)),
+                (None, Some(tip)) => resp.on_hover_text(tip),
+                (None, None) => resp,
             };
             if resp.clicked() {
                 self.selected = i;
                 // O egui só dá foco por Tab; sem isto, as setas não funcionam após o clique.
                 resp.request_focus();
+            }
+            if resp.double_clicked() {
+                if let ButtonAction::SwitchPage { page } = button.action {
+                    events.open_page = Some(page);
+                }
             }
             if let Some(payload) = resp.dnd_release_payload::<Dragged>() {
                 match *payload {
@@ -470,7 +497,45 @@ impl App {
         events
     }
 
+    /// Arquivo de imagem solto na janela: vira a imagem da tecla sob o ponteiro (ou a selecionada,
+    /// quando o sistema não informa onde o arquivo caiu).
+    fn apply_dropped_files(
+        &mut self,
+        ctx: &egui::Context,
+        g: &mut runtime::Shared,
+        under: Option<usize>,
+    ) {
+        let files: Vec<std::path::PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .collect()
+        });
+        let Some(path) = files.first() else {
+            return;
+        };
+        let target = under.unwrap_or(self.selected);
+        let Some(image) = super::panes::import_image(path) else {
+            self.toasts
+                .push(t("Solte uma imagem PNG, JPG, SVG ou ICO"), None);
+            return;
+        };
+        let Some(b) = g.cfg.page_mut().buttons.get_mut(target) else {
+            return;
+        };
+        b.appearance.icon_path = Some(image);
+        b.appearance.icon = None;
+        self.selected = target;
+        self.touch();
+        self.toasts
+            .push(tf("Imagem na tecla {}", &[&(target + 1)]), Some("Desfazer"));
+    }
+
     fn apply_device_events(&mut self, g: &mut runtime::Shared, events: DeviceEvents) {
+        if let Some(id) = events.open_page {
+            self.go_to_page(g, id);
+        }
         if let Some((button, preset)) = events.dropped {
             self.selected = button;
             self.apply_preset(g, button, preset);
@@ -491,35 +556,26 @@ impl App {
 mod tests {
     use super::*;
 
-    #[test]
-    fn keys_shrink_to_fit_a_short_stage_but_never_below_the_minimum() {
-        // Com sobra de altura, a largura máxima do aparelho (780 px) é que limita a tecla.
-        let by_width = (DEVICE_MAX_WIDTH - 2.0 * DEVICE_PAD - 4.0 * DEVICE_GAP) / 5.0;
-        assert_eq!(fit_key_size(900.0, 2000.0, 3, 5), by_width);
-        assert_eq!(fit_key_size(900.0, 2000.0, 3, 2), KEY_MAX);
-        let mid = fit_key_size(900.0, 400.0, 3, 5);
-        assert!(mid > KEY_MIN && mid < KEY_MAX, "{mid}");
-        assert_eq!(fit_key_size(900.0, 50.0, 3, 5), KEY_MIN);
+    /// Grade 3 x 2 de teclas de 10 px com 2 px de folga, como no aparelho.
+    fn grid() -> Vec<Rect> {
+        (0..6)
+            .map(|i| {
+                let (col, row) = ((i % 3) as f32, (i / 3) as f32);
+                Rect::from_min_size(pos2(col * 12.0, row * 12.0), vec2(10.0, 10.0))
+            })
+            .collect()
     }
 
     #[test]
-    fn the_device_is_never_wider_than_its_cap() {
-        let key = fit_key_size(5000.0, 5000.0, 3, 5);
-        assert!(device_size(key, 3, 5).x <= DEVICE_MAX_WIDTH + 2.0 * DEVICE_PAD);
-    }
-
-    #[test]
-    fn search_ignores_case_and_accents_and_checks_every_text() {
-        assert!(search_matches(&fold("MUSICA"), &["Música"]));
-        assert!(search_matches(&fold("ção"), &["Ação"]));
-        assert!(search_matches(&fold("mute"), &["Mudo", "Mute"]));
-        assert!(!search_matches(&fold("zzz"), &["Mudo", "Mute"]));
-    }
-
-    #[test]
-    fn device_size_matches_the_grid() {
-        let s = device_size(100.0, 3, 5);
-        assert_eq!(s.x, 2.0 * DEVICE_PAD + 500.0 + 4.0 * DEVICE_GAP);
-        assert_eq!(s.y, 2.0 * DEVICE_PAD + 300.0 + 2.0 * DEVICE_GAP);
+    fn alt_arrows_find_the_key_next_to_the_selected_one() {
+        let keys = grid();
+        assert_eq!(neighbor(&keys, 0, vec2(1.0, 0.0)), Some(1));
+        assert_eq!(neighbor(&keys, 1, vec2(-1.0, 0.0)), Some(0));
+        assert_eq!(neighbor(&keys, 1, vec2(0.0, 1.0)), Some(4));
+        assert_eq!(neighbor(&keys, 4, vec2(0.0, -1.0)), Some(1));
+        // Na borda não há vizinha: nada se move (em vez de dar a volta sem aviso).
+        assert_eq!(neighbor(&keys, 2, vec2(1.0, 0.0)), None);
+        assert_eq!(neighbor(&keys, 0, vec2(0.0, -1.0)), None);
+        assert_eq!(neighbor(&keys, 9, vec2(1.0, 0.0)), None);
     }
 }

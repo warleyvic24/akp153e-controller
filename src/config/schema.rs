@@ -1,5 +1,13 @@
+//! Esquema do `config.json`: perfis, páginas, teclas e preferências, com a leitura, a gravação
+//! atômica, a trava entre processos e o saneamento/migração de versões antigas.
+//!
+//! As ações das teclas ficam em `action.rs` (reexportadas aqui); migrações em `migrate.rs`.
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+
+use crate::config::schema::migrate::migrate_control_ids;
+
+pub use action::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RGBAColor {
@@ -18,46 +26,57 @@ pub struct ButtonAppearance {
     pub font: String,
     pub font_size: f32,
     pub icon_path: Option<String>,
-    /// Ícone vetorial embutido (ver `icons.rs`); tem prioridade sobre `icon_path`.
+    /// Ícone vetorial: embutido (ver `icons.rs`) ou da biblioteca (`lucide:nome`); tem
+    /// prioridade sobre `icon_path`.
     #[serde(default)]
     pub icon: Option<String>,
+    /// Onde fica o rótulo. Ausente em configs antigas: `Auto` (embaixo do ícone, ou no meio).
+    #[serde(default)]
+    pub text_position: TextPosition,
+    /// Fundo em degradê suave (mais claro em cima), em vez de cor chapada.
+    #[serde(default)]
+    pub gradient: bool,
+    /// Se deve mostrar o rótulo de texto na tecla.
+    #[serde(default = "default_true")]
+    pub show_text: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(tag = "type", rename_all = "kebab-case")]
-pub enum ButtonAction {
-    None,
-    Hotkey {
-        keys: Vec<String>,
-    },
-    LaunchApp {
-        path: String,
-        #[serde(default)]
-        args: Vec<String>,
-    },
-    HttpWebhook {
-        url: String,
-        #[serde(default = "get")]
-        method: String,
-        #[serde(default)]
-        body: Option<String>,
-    },
-    MediaKey {
-        key: String,
-    },
-    SwitchPage {
-        page: u64,
-    },
-    SwitchProfile {
-        profile: u64,
-    },
-    /// Mostra no aparelho o mixer de volume dos apps com som.
-    OpenMixer,
-}
-fn get() -> String {
-    "GET".into()
+fn default_true() -> bool {
+    true
 }
 
+/// Posição do rótulo na tecla; o ícone ocupa o espaço que sobra.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TextPosition {
+    /// Embaixo quando há ícone; no meio quando é só texto.
+    #[default]
+    Auto,
+    Top,
+    /// No meio, por cima do ícone.
+    Middle,
+    Bottom,
+}
+
+/// Onde achar o obs-websocket. No OBS: Ferramentas > Configurações do servidor WebSocket.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObsSettings {
+    pub host: String,
+    pub port: u16,
+    /// Senha do servidor WebSocket (vazia se a autenticação estiver desligada no OBS).
+    #[serde(default)]
+    pub password: String,
+}
+
+impl Default for ObsSettings {
+    fn default() -> Self {
+        Self {
+            host: "127.0.0.1".into(),
+            port: 4455,
+            password: String::new(),
+        }
+    }
+}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ButtonConfig {
@@ -71,6 +90,19 @@ pub struct ButtonConfig {
     pub toggle_state: bool,
     #[serde(default)]
     pub toggled_appearance: Option<ButtonAppearance>,
+    /// Ação do segundo toque de uma tecla de dois estados (ex.: ligar/desligar a live).
+    #[serde(default)]
+    pub toggled_action: Option<ButtonAction>,
+    /// Ação de clique duplo: dois toques rápidos dentro da janela executam esta ação.
+    #[serde(default)]
+    pub double_tap_action: Option<ButtonAction>,
+    /// Janela máxima entre dois toques para contar como clique duplo (ms).
+    #[serde(default = "threshold")]
+    pub double_tap_window_ms: u64,
+    /// Id do controle do modelo do aparelho (ex.: \\\"k0\\\", \\\"k1\\\", ..., \\\"side\\\").
+    /// Ausente em configs v3: preenchido por índice em `sanitized`.
+    #[serde(default)]
+    pub control_id: Option<String>,
 }
 fn threshold() -> u64 {
     500
@@ -107,18 +139,38 @@ impl ButtonConfig {
                 font_size: 14.0,
                 icon_path: None,
                 icon: None,
+                text_position: TextPosition::Auto,
+                gradient: false,
+                show_text: true,
             },
             action: ButtonAction::None,
             long_press_action: None,
             long_press_threshold_ms: 500,
             toggle_state: false,
             toggled_appearance: None,
+            toggled_action: None,
+            double_tap_action: None,
+            double_tap_window_ms: 500,
+            control_id: None,
         }
+    }
+
+    /// Tem dois estados: cada toque alterna entre eles.
+    pub fn toggles(&self) -> bool {
+        self.toggled_appearance.is_some() || self.toggled_action.is_some()
     }
     pub fn current_appearance(&self) -> &ButtonAppearance {
         match (&self.toggled_appearance, self.toggle_state) {
             (Some(a), true) => a,
             _ => &self.appearance,
+        }
+    }
+
+    /// A aparência em uso agora, para mudar.
+    pub fn current_appearance_mut(&mut self) -> &mut ButtonAppearance {
+        match (&mut self.toggled_appearance, self.toggle_state) {
+            (Some(a), true) => a,
+            _ => &mut self.appearance,
         }
     }
 }
@@ -130,7 +182,38 @@ pub struct Page {
     pub name: String,
     pub rows: usize,
     pub cols: usize,
+    /// Um botão por tecla, na ordem de leitura das teclas do modelo (`DeviceModel::keys`):
+    /// `buttons[i]` é o controle `keys()[i]` (no AKP153E, `k{i}`).
     pub buttons: Vec<ButtonConfig>,
+    /// Modelo de aparelho para o qual a página foi feita (id de `devices/*.json`).
+    #[serde(default = "default_model")]
+    pub model: String,
+    /// Pasta: aberta por uma tecla, fora do "próxima página" e das abas (o editor a mostra só
+    /// enquanto ela está aberta). Configs antigas não têm o campo: página comum.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub folder: bool,
+    /// O que a tela lateral (controle `side` do modelo) (a faixa à direita das teclas) mostra nesta página.
+    #[serde(default)]
+    pub side: SideScreen,
+}
+
+/// Conteúdo da tela lateral do AKP153E (faixa de ~82 x 400 px à direita das 15 teclas).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "kebab-case")]
+pub enum SideScreen {
+    /// Apagada (o padrão, e o de configs antigas).
+    #[default]
+    Off,
+    /// Nome da página e do perfil, com um ponto por página.
+    PageName,
+    /// Hora e data, atualizadas a cada minuto.
+    Clock,
+    /// CPU, RAM e temperatura ao vivo.
+    System,
+    /// A música tocando agora: capa, título, artista e se está tocando ou em pausa.
+    NowPlaying,
+    /// Uma imagem, recortada para preencher a faixa.
+    Image { path: String },
 }
 impl Page {
     pub fn new(name: &str, rows: usize, cols: usize) -> Self {
@@ -140,8 +223,55 @@ impl Page {
             rows,
             cols,
             buttons: (0..rows * cols).map(|_| ButtonConfig::blank()).collect(),
+            side: SideScreen::Off,
+            model: default_model(),
+            folder: false,
         }
     }
+
+    /// Divide a página para um aparelho com `keys` teclas: as que sobram viram páginas seguintes
+    /// ("Nome (2)", "Nome (3)"), na mesma ordem; nenhum botão se perde. As novas ficam sem id
+    /// (`sanitized` dá um). Com teclas suficientes, devolve a página como está.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Fase 4 do plano de aparelhos: chamado quando o serviço abrir um aparelho de outro tamanho"
+        )
+    )]
+    pub fn split_for(&self, keys: usize, rows: usize, cols: usize) -> Vec<Page> {
+        if keys == 0 || self.buttons.len() <= keys {
+            return vec![self.clone()];
+        }
+        self.buttons
+            .chunks(keys)
+            .enumerate()
+            .map(|(i, chunk)| {
+                let mut page = self.clone();
+                if i > 0 {
+                    page.id = 0;
+                    page.name = format!("{} ({})", self.name, i + 1);
+                }
+                page.rows = rows;
+                page.cols = cols;
+                page.buttons = chunk.to_vec();
+                page.buttons.resize_with(keys, ButtonConfig::blank);
+                page
+            })
+            .collect()
+    }
+}
+
+/// Maior número de linhas ou colunas de uma página (8 x 8 = as 64 teclas que o serviço acompanha).
+pub const MAX_GRID_SIDE: usize = 8;
+
+/// Ícone da tecla "Voltar" de uma pasta.
+pub const BACK_ICON: &str = "lucide:corner-up-left";
+
+/// Modelo das configs feitas antes da Fase 3 (só existia o AKP153E).
+pub const DEFAULT_MODEL: &str = "ajazz-akp153e";
+fn default_model() -> String {
+    DEFAULT_MODEL.into()
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -152,6 +282,9 @@ pub struct Profile {
     pub pages: Vec<Page>,
     #[serde(default)]
     pub active_page: usize,
+    /// Nome do `.exe` (ex.: `obs64.exe`) que, em primeiro plano, ativa este perfil sozinho.
+    #[serde(default)]
+    pub auto_app: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -163,6 +296,9 @@ pub struct AppConfig {
     pub active_profile: usize,
     #[serde(default)]
     pub ui: UiSettings,
+    /// Conexão com o OBS Studio; ausente em configs antigas (padrão: este PC, porta 4455).
+    #[serde(default)]
+    pub obs: ObsSettings,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -171,6 +307,10 @@ pub enum Theme {
     #[default]
     Dark,
     Light,
+    /// Segue o tema ativo do Omarchy (cores, destaque e modo); sem Omarchy, equivale ao escuro.
+    Omarchy,
+    /// Alto contraste: preto, branco e amarelo, bordas grossas (WCAG AAA, 7:1 em todo texto).
+    HighContrast,
 }
 
 /// Idioma da interface.
@@ -193,7 +333,23 @@ pub struct UiSettings {
     /// Ausente em configs antigas: português, o idioma que a interface sempre teve.
     #[serde(default)]
     pub language: Language,
+    /// Minutos sem uso até o aparelho apagar a tela; 0 = nunca (o padrão, e o de configs antigas).
+    #[serde(default)]
+    pub sleep_minutes: u16,
+    /// Tamanho da interface em % (100 = normal). Ausente em configs antigas: 100.
+    #[serde(default = "default_ui_scale")]
+    pub ui_scale: u16,
+    /// Desliga deslizes e transições (troca de página, avisos, tecla apertada).
+    #[serde(default)]
+    pub reduce_motion: bool,
 }
+
+fn default_ui_scale() -> u16 {
+    100
+}
+
+/// Tamanhos de interface oferecidos nas Preferências (%); Ctrl + / Ctrl − também ajustam.
+pub const UI_SCALES: [u16; 5] = [100, 125, 150, 175, 200];
 
 fn default_brightness() -> u8 {
     crate::usb::DEFAULT_BRIGHTNESS
@@ -206,6 +362,9 @@ impl Default for UiSettings {
             accent: [0, 229, 255],
             brightness: default_brightness(),
             language: Language::default(),
+            sleep_minutes: 0,
+            ui_scale: default_ui_scale(),
+            reduce_motion: false,
         }
     }
 }
@@ -218,8 +377,20 @@ fn backup_path(config: &std::path::Path) -> PathBuf {
     config.with_extension(format!("json.bak-{secs}"))
 }
 
+/// Opções de descanso da tela oferecidas nas Preferências (minutos; 0 = nunca).
+pub const SLEEP_CHOICES: [u16; 7] = [0, 1, 5, 10, 15, 30, 60];
+
+/// Permissão do `config.json` no Linux: leitura e escrita só para o dono.
+#[cfg(unix)]
+const CONFIG_FILE_MODE: u32 = 0o600;
+/// Arquivo vazio, ao lado da config, que serve de trava entre editor e serviço (`AppConfig::locked`).
+const LOCK_FILE: &str = "config.lock";
+
 /// Versão 2: páginas e perfis têm identificador estável e as ações apontam para ele.
-pub const SCHEMA_VERSION: u32 = 2;
+/// Versão 3: cada página guarda o modelo de aparelho (`Page::model`) e a gravação recusa uma
+/// config de versão mais nova que esta (feita por um Keyforge mais novo).
+/// Versão 4: "abrir site" é a ação `OpenUrl` (antes, um `LaunchApp` do `xdg-open`/`explorer`).
+pub const SCHEMA_VERSION: u32 = 5;
 fn legacy_version() -> u32 {
     1
 }
@@ -232,48 +403,16 @@ fn reset_targets(b: &mut ButtonConfig, hit: impl Fn(&ButtonAction) -> bool) {
     if b.long_press_action.as_ref().is_some_and(&hit) {
         b.long_press_action = None;
     }
-}
-
-impl Profile {
-    /// Remove a página; recusa se for a última. Ações que apontavam para ela são desativadas.
-    pub fn remove_page(&mut self, index: usize) -> bool {
-        if self.pages.len() <= 1 || index >= self.pages.len() {
-            return false;
-        }
-        let id = self.pages.remove(index).id;
-        for b in self.pages.iter_mut().flat_map(|p| p.buttons.iter_mut()) {
-            reset_targets(
-                b,
-                |a| matches!(a, ButtonAction::SwitchPage { page } if *page == id),
-            );
-        }
-        self.active_page = self.active_page.min(self.pages.len() - 1);
-        true
+    if b.toggled_action.as_ref().is_some_and(&hit) {
+        b.toggled_action = None;
     }
-
-    /// Troca a página de lugar com a vizinha (`delta` = -1 ou 1); devolve a nova posição.
-    pub fn move_page(&mut self, index: usize, delta: isize) -> Option<usize> {
-        let to = index
-            .checked_add_signed(delta)
-            .filter(|&t| t < self.pages.len() && index < self.pages.len())?;
-        self.pages.swap(index, to);
-        if self.active_page == index {
-            self.active_page = to
-        } else if self.active_page == to {
-            self.active_page = index
+    if b.double_tap_action.as_ref().is_some_and(&hit) {
+        b.double_tap_action = None;
+    }
+    for a in b.actions_mut() {
+        if let ButtonAction::MultiAction { steps } = a {
+            steps.retain(|s| !hit(s));
         }
-        Some(to)
-    }
-
-    pub fn page_index(&self, id: u64) -> Option<usize> {
-        self.pages.iter().position(|p| p.id == id)
-    }
-
-    pub fn add_page(&mut self, name: &str) {
-        let id = self.pages.iter().map(|p| p.id).max().unwrap_or(0) + 1;
-        let mut page = Page::new(name, 3, 5);
-        page.id = id;
-        self.pages.push(page);
     }
 }
 
@@ -297,40 +436,50 @@ impl Default for AppConfig {
                 name: "Default".into(),
                 pages: vec![page],
                 active_page: 0,
+                auto_app: None,
             }],
             active_profile: 0,
             ui: UiSettings::default(),
+            obs: ObsSettings::default(),
         }
     }
+}
+
+/// Nome da pasta da config (`~/.config/Keyforge`, `%APPDATA%\\Keyforge`).
+pub const APP_DIR: &str = "Keyforge";
+
+/// Variável de ambiente de desenvolvimento: `KEYFORGE_<nome>`, ou o nome antigo `AKP153E_<nome>`.
+pub fn dev_var(name: &str) -> Option<std::ffi::OsString> {
+    std::env::var_os(format!("KEYFORGE_{name}"))
+        .or_else(|| std::env::var_os(format!("AKP153E_{name}")))
 }
 
 impl AppConfig {
     pub fn path() -> Option<PathBuf> {
         // Os testes criam `App`s que gravam ao serem descartados: nunca no arquivo real do usuário.
         if cfg!(test) {
-            let dir = std::env::temp_dir().join(format!("akp153e-test-{}", std::process::id()));
+            let dir = std::env::temp_dir().join(format!("keyforge-test-{}", std::process::id()));
             return Some(dir.join("config.json"));
         }
         // Só em debug: permite testar a interface (inclusive editando e excluindo) numa cópia da
         // config, sem tocar no arquivo real. O release não tem este desvio.
         #[cfg(debug_assertions)]
-        if let Some(dir) = std::env::var_os("AKP153E_CONFIG_DIR") {
+        if let Some(dir) = dev_var("CONFIG_DIR") {
             return Some(PathBuf::from(dir).join("config.json"));
         }
-        directories::BaseDirs::new().map(|d| {
-            d.config_dir()
-                .join("AJazz")
-                .join("AKP153E")
-                .join("config.json")
-        })
+        directories::BaseDirs::new().map(|d| d.config_dir().join(APP_DIR).join("config.json"))
     }
+}
+
+impl AppConfig {
     /// A config do disco, ou `None` se faltar, não puder ser lida agora ou for inválida.
     /// Quem vai regravar o arquivo usa esta: `load()` cai na config padrão e a gravaria por cima.
     pub fn load_existing() -> Option<Self> {
-        let text = std::fs::read_to_string(Self::path()?).ok()?;
+        let path = Self::path()?;
+        let text = std::fs::read_to_string(&path).ok()?;
         serde_json::from_str::<Self>(&text)
             .ok()
-            .map(Self::sanitized)
+            .map(|c| c.backed_up(&path, &text).sanitized())
     }
 
     pub fn load() -> Self {
@@ -341,7 +490,7 @@ impl AppConfig {
             return Self::default();
         };
         match serde_json::from_str::<Self>(&text) {
-            Ok(c) => c.sanitized(),
+            Ok(c) => c.backed_up(&path, &text).sanitized(),
             Err(e) => {
                 let backup = backup_path(&path);
                 log::warn!("config inválida ({e}); backup em {}", backup.display());
@@ -364,16 +513,16 @@ impl AppConfig {
                 p.pages.push(Page::new("Page 1", 3, 5));
             }
             for pg in &mut p.pages {
-                pg.rows = pg.rows.clamp(1, 3);
-                pg.cols = pg.cols.clamp(1, 5);
+                // Até 8 x 8 (o Stream Deck XL tem 8 x 4); a grade real vem do modelo da página.
+                pg.rows = pg.rows.clamp(1, MAX_GRID_SIDE);
+                pg.cols = pg.cols.clamp(1, MAX_GRID_SIDE);
                 pg.buttons
                     .resize_with(pg.rows * pg.cols, ButtonConfig::blank);
-                for b in pg
-                    .buttons
-                    .iter_mut()
-                    .filter(|b| b.appearance.background == LEGACY_BLANK_BACKGROUND)
-                {
-                    b.appearance.background = BLANK_BACKGROUND;
+                for b in &mut pg.buttons {
+                    if b.appearance.background == LEGACY_BLANK_BACKGROUND {
+                        b.appearance.background = BLANK_BACKGROUND;
+                    }
+                    b.adopt_gestures();
                 }
             }
             assign_ids(p.pages.iter_mut().map(|pg| &mut pg.id));
@@ -381,33 +530,21 @@ impl AppConfig {
         }
         assign_ids(self.profiles.iter_mut().map(|p| &mut p.id));
         self.active_profile = self.active_profile.min(self.profiles.len() - 1);
-        if self.schema_version < SCHEMA_VERSION {
+        // v2 -> v3 não muda dados: `model` ausente já vira o AKP153E ao ler.
+        if self.schema_version < 2 {
             self.migrate_index_targets();
-            self.schema_version = SCHEMA_VERSION;
         }
+        if self.schema_version < 4 {
+            self.migrate_open_url();
+        }
+        if self.schema_version < 5 {
+            migrate_control_ids(&mut self);
+        }
+        // Mais nova que este programa: fica como está, e `save_to` se recusa a gravar.
+        self.schema_version = self.schema_version.max(SCHEMA_VERSION);
         self
     }
 
-    /// v1 -> v2: ações que apontavam para a posição passam a apontar para o id.
-    fn migrate_index_targets(&mut self) {
-        let profile_ids: Vec<u64> = self.profiles.iter().map(|p| p.id).collect();
-        for p in &mut self.profiles {
-            let page_ids: Vec<u64> = p.pages.iter().map(|pg| pg.id).collect();
-            for b in p.pages.iter_mut().flat_map(|pg| pg.buttons.iter_mut()) {
-                for a in std::iter::once(&mut b.action).chain(b.long_press_action.as_mut()) {
-                    match a {
-                        ButtonAction::SwitchPage { page } => {
-                            *page = page_ids.get(*page as usize).copied().unwrap_or(0)
-                        }
-                        ButtonAction::SwitchProfile { profile } => {
-                            *profile = profile_ids.get(*profile as usize).copied().unwrap_or(0)
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        }
-    }
     pub fn save(&self) -> std::io::Result<()> {
         let p = Self::path().ok_or_else(|| std::io::Error::other("sem diretório de config"))?;
         self.save_to(&p)
@@ -415,12 +552,23 @@ impl AppConfig {
 
     /// Grava em arquivo temporário e renomeia, para uma queda no meio nunca corromper o original.
     pub fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
+        if self.schema_version > SCHEMA_VERSION {
+            return Err(std::io::Error::other(format!(
+                "a config é da versão {} e este Keyforge só conhece até a {SCHEMA_VERSION}: atualize o programa",
+                self.schema_version
+            )));
+        }
         if let Some(d) = path.parent() {
             std::fs::create_dir_all(d)?;
         }
         let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
         let json = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
-        let written = std::fs::File::create(&tmp).and_then(|mut f| {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        // Só o dono lê: a config guarda URLs de webhook (com tokens) e caminhos de programas.
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, CONFIG_FILE_MODE);
+        let written = options.open(&tmp).and_then(|mut f| {
             use std::io::Write;
             f.write_all(json.as_bytes())?;
             f.sync_all() // sem isto, uma queda de energia após o rename pode deixar o arquivo vazio
@@ -432,6 +580,34 @@ impl AppConfig {
         std::fs::rename(&tmp, path).inspect_err(|_| {
             let _ = std::fs::remove_file(&tmp);
         })
+    }
+
+    /// Roda `job` (reler, mudar e gravar o arquivo) com a trava entre processos `config.lock`.
+    /// Editor e serviço regravam o mesmo arquivo; sem a trava, um podia ler antes de o outro
+    /// gravar e desfazer a mudança dele (ex.: a troca de página feita no aparelho). Sem a trava
+    /// (pasta inacessível, sistema de arquivos sem suporte) `job` roda assim mesmo.
+    pub fn locked<R>(job: impl FnOnce() -> R) -> R {
+        let lock = Self::path()
+            .map(|p| p.with_file_name(LOCK_FILE))
+            .and_then(|p| {
+                std::fs::create_dir_all(p.parent()?).ok()?;
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .truncate(false)
+                    .write(true)
+                    .open(p)
+                    .ok()
+            });
+        match &lock {
+            Some(file) => {
+                if let Err(e) = file.lock() {
+                    log::warn!("trava da config: {e}");
+                }
+            }
+            None => log::warn!("trava da config indisponível"),
+        }
+        // A trava é solta quando `lock` sai de escopo (o arquivo é fechado).
+        job()
     }
 
     /// Adota o perfil e a página ativos de `disk` (achados por id), se ainda existirem aqui.
@@ -478,8 +654,25 @@ impl AppConfig {
         true
     }
 
+    fn next_profile_id(&self) -> u64 {
+        self.profiles.iter().map(|p| p.id).max().unwrap_or(0) + 1
+    }
+
+    /// Cópia do perfil no fim da lista, já aberta. Sem a troca automática: dois perfis com a mesma
+    /// regra disputariam o mesmo app.
+    pub fn duplicate_profile(&mut self, index: usize, name: &str) {
+        let Some(mut copy) = self.profiles.get(index).cloned() else {
+            return;
+        };
+        copy.id = self.next_profile_id();
+        copy.name = name.into();
+        copy.auto_app = None;
+        self.profiles.push(copy);
+        self.active_profile = self.profiles.len() - 1;
+    }
+
     pub fn add_profile(&mut self, name: &str) {
-        let id = self.profiles.iter().map(|p| p.id).max().unwrap_or(0) + 1;
+        let id = self.next_profile_id();
         let mut page = Page::new("Page 1", 3, 5);
         page.id = 1;
         self.profiles.push(Profile {
@@ -487,6 +680,7 @@ impl AppConfig {
             name: name.into(),
             pages: vec![page],
             active_page: 0,
+            auto_app: None,
         });
     }
 
@@ -502,264 +696,32 @@ impl AppConfig {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// Bancos de som da config: nome do banco → arquivos, na ordem em que a tecla os lista.
+pub type SoundBanks = std::collections::BTreeMap<String, Vec<String>>;
 
-    #[test]
-    fn roundtrips_default_config() {
-        let c = AppConfig::default();
-        let back: AppConfig = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
-        assert_eq!(back.page().buttons.len(), 15);
-    }
-
-    #[test]
-    fn sanitize_repairs_broken_config() {
-        let broken = AppConfig {
-            schema_version: SCHEMA_VERSION,
-            profiles: vec![Profile {
-                id: 0,
-                name: "x".into(),
-                pages: vec![],
-                active_page: 9,
-            }],
-            active_profile: 7,
-            ui: UiSettings::default(),
-        };
-        assert_eq!(broken.sanitized().page().buttons.len(), 15);
-        assert_eq!(
-            AppConfig {
-                schema_version: SCHEMA_VERSION,
-                profiles: vec![],
-                active_profile: 0,
-                ui: UiSettings::default()
-            }
-            .sanitized()
-            .page()
-            .rows,
-            3
-        );
-    }
-
-    #[test]
-    fn migrates_legacy_index_targets_to_ids() {
-        let mut cfg = AppConfig {
-            schema_version: 1,
-            ..Default::default()
-        };
-        cfg.profiles[0].pages[0].id = 0;
-        cfg.profiles[0].id = 0;
-        cfg.profiles[0].pages.push(Page::new("Page 2", 3, 5));
-        cfg.profiles[0].pages[0].buttons[0].action = ButtonAction::SwitchPage { page: 1 };
-        let cfg = cfg.sanitized();
-        let p = &cfg.profiles[0];
-        assert_eq!(cfg.schema_version, SCHEMA_VERSION);
-        assert_eq!((p.pages[0].id, p.pages[1].id), (1, 2));
-        assert_eq!(
-            p.pages[0].buttons[0].action,
-            ButtonAction::SwitchPage { page: 2 }
-        );
-    }
-
-    #[test]
-    fn ids_survive_page_removal() {
-        let mut cfg = AppConfig::default();
-        cfg.profiles[0].add_page("B");
-        cfg.profiles[0].add_page("C");
-        cfg.profiles[0].pages.remove(1);
-        cfg.profiles[0].add_page("D");
-        let ids: Vec<u64> = cfg.profiles[0].pages.iter().map(|p| p.id).collect();
-        assert_eq!(ids, vec![1, 3, 4]);
-        assert_eq!(cfg.profiles[0].page_index(3), Some(1));
-    }
-
-    #[test]
-    fn save_is_atomic_and_leaves_no_temp_file() {
-        let dir = std::env::temp_dir().join(format!("akp_cfg_{}", std::process::id()));
-        let path = dir.join("config.json");
-        AppConfig::default().save_to(&path).unwrap();
-        let mut second = AppConfig::default();
-        second.profiles[0].name = "novo".into();
-        second.save_to(&path).unwrap();
-        let back: AppConfig =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(back.profiles[0].name, "novo");
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn removing_a_page_disables_actions_that_pointed_to_it() {
-        let mut cfg = AppConfig::default();
-        cfg.profiles[0].add_page("B");
-        cfg.profiles[0].pages[0].buttons[0].action = ButtonAction::SwitchPage { page: 2 };
-        cfg.profiles[0].pages[0].buttons[1].long_press_action =
-            Some(ButtonAction::SwitchPage { page: 2 });
-        cfg.profiles[0].pages[0].buttons[2].action = ButtonAction::SwitchPage { page: 1 };
-        cfg.profiles[0].active_page = 1;
-        assert!(cfg.profiles[0].remove_page(1));
-        let p = &cfg.profiles[0];
-        assert_eq!(p.pages[0].buttons[0].action, ButtonAction::None);
-        assert_eq!(p.pages[0].buttons[1].long_press_action, None);
-        assert_eq!(
-            p.pages[0].buttons[2].action,
-            ButtonAction::SwitchPage { page: 1 }
-        );
-        assert_eq!(p.active_page, 0);
-    }
-
-    #[test]
-    fn adopting_the_disk_navigation_follows_ids_not_positions() {
-        let mut editor = AppConfig::default();
-        editor.profiles[0].add_page("B");
-        editor.profiles[0].add_page("C");
-        let mut disk = editor.clone();
-        disk.profiles[0].active_page = 2;
-        editor.adopt_active_from(&disk);
-        assert_eq!(editor.profiles[0].active_page, 2);
-
-        // página que o editor já removeu: mantém a atual
-        disk.profiles[0].pages[2].id = 99;
-        editor.profiles[0].active_page = 1;
-        editor.adopt_active_from(&disk);
-        assert_eq!(editor.profiles[0].active_page, 1);
-    }
-
-    #[test]
-    fn backup_names_carry_a_timestamp_and_keep_the_config_directory() {
-        let path = std::path::Path::new(r"C:\x\config.json");
-        let name = backup_path(path);
-        assert_eq!(name.parent(), path.parent());
-        let file = name.file_name().unwrap().to_string_lossy().into_owned();
-        assert!(file.starts_with("config.json.bak-"), "{file}");
-        assert_ne!(file, "config.json.bak-");
-    }
-
-    #[test]
-    fn last_page_and_last_profile_cannot_be_removed() {
-        let mut cfg = AppConfig::default();
-        assert!(!cfg.profiles[0].remove_page(0));
-        assert!(!cfg.remove_profile(0));
-    }
-
-    #[test]
-    fn move_page_keeps_the_active_page_selected() {
-        let mut cfg = AppConfig::default();
-        cfg.profiles[0].add_page("B");
-        cfg.profiles[0].add_page("C");
-        cfg.profiles[0].active_page = 0;
-        assert_eq!(cfg.profiles[0].move_page(0, 1), Some(1));
-        assert_eq!(cfg.profiles[0].active_page, 1);
-        assert_eq!(cfg.profiles[0].pages[1].id, 1);
-        assert_eq!(cfg.profiles[0].move_page(2, 1), None);
-        assert_eq!(cfg.profiles[0].move_page(0, -1), None);
-    }
-
-    #[test]
-    fn removing_a_profile_adjusts_the_active_one_and_dangling_actions() {
-        let mut cfg = AppConfig::default();
-        cfg.add_profile("B");
-        cfg.add_profile("C");
-        cfg.active_profile = 2;
-        cfg.profiles[2].pages[0].buttons[0].action = ButtonAction::SwitchProfile { profile: 2 };
-        cfg.profiles[2].pages[0].buttons[1].action = ButtonAction::SwitchProfile { profile: 1 };
-        assert!(cfg.remove_profile(1));
-        assert_eq!(cfg.active_profile, 1);
-        assert_eq!(cfg.page().buttons[0].action, ButtonAction::None); // apontava para o perfil removido (id 2)
-        assert_eq!(
-            cfg.page().buttons[1].action,
-            ButtonAction::SwitchProfile { profile: 1 }
-        ); // perfil que continua existindo
-    }
-
-    #[test]
-    fn config_saved_before_brightness_existed_keeps_full_brightness() {
-        let json = r#"{"theme":"light","accent":[1,2,3]}"#;
-        let ui: UiSettings = serde_json::from_str(json).unwrap();
-        assert_eq!(ui.brightness, crate::usb::DEFAULT_BRIGHTNESS);
-        assert_eq!(ui.theme, Theme::Light);
-    }
-
-    #[test]
-    fn brightness_above_the_maximum_is_clamped_on_load() {
-        let mut cfg = AppConfig::default();
-        cfg.ui.brightness = 250;
-        assert_eq!(cfg.sanitized().ui.brightness, crate::usb::MAX_BRIGHTNESS);
-    }
-
-    #[test]
-    fn old_config_without_ui_settings_gets_the_defaults() {
-        let json = serde_json::to_string(&AppConfig::default())
-            .unwrap()
-            .replace(
-                ",\"ui\":{\"theme\":\"dark\",\"accent\":[0,229,255],\"brightness\":100,\"language\":\"pt\"}",
-                "",
-            );
-        assert!(!json.contains("\"ui\""));
-        let cfg: AppConfig = serde_json::from_str(&json).unwrap();
-        assert_eq!(cfg.ui, UiSettings::default());
-    }
-
-    #[test]
-    fn parses_action_with_defaults() {
-        let a: ButtonAction =
-            serde_json::from_str(r#"{"type":"http-webhook","url":"http://x"}"#).unwrap();
-        assert_eq!(
-            a,
-            ButtonAction::HttpWebhook {
-                url: "http://x".into(),
-                method: "GET".into(),
-                body: None
-            }
-        );
-    }
-
-    #[test]
-    fn default_long_press_is_500ms() {
-        let b: ButtonConfig = serde_json::from_str(
-            &serde_json::to_string(&ButtonConfig::blank())
-                .unwrap()
-                .replace("\"longPressThresholdMs\":500,", ""),
-        )
-        .unwrap();
-        assert_eq!(b.long_press_threshold_ms, 500);
-    }
-
-    #[test]
-    fn new_buttons_are_black() {
-        assert_eq!(
-            ButtonConfig::blank().appearance.background,
-            RGBAColor {
-                r: 0,
-                g: 0,
-                b: 0,
-                a: 255
-            }
-        );
-    }
-
-    #[test]
-    fn legacy_gray_background_is_migrated_to_black_and_other_colors_are_kept() {
-        let mut cfg = AppConfig::default();
-        let red = RGBAColor {
-            r: 200,
-            g: 10,
-            b: 10,
-            a: 255,
-        };
-        let buttons = &mut cfg.page_mut().buttons;
-        buttons[0].appearance.background = RGBAColor {
-            r: 30,
-            g: 30,
-            b: 30,
-            a: 255,
-        };
-        buttons[1].appearance.background = red;
-        let cfg = cfg.sanitized();
-        assert_eq!(
-            cfg.page().buttons[0].appearance.background,
-            BLANK_BACKGROUND
-        );
-        assert_eq!(cfg.page().buttons[1].appearance.background, red);
+impl AppConfig {
+    /// Junta os bancos (`ButtonAction::SoundBank`) de todos os perfis e páginas. Bancos sem nome
+    /// ou sem sons ficam de fora; com dois bancos de mesmo nome, vale o último encontrado.
+    pub fn sound_banks(&self) -> SoundBanks {
+        self.profiles
+            .iter()
+            .flat_map(|p| &p.pages)
+            .flat_map(|pg| &pg.buttons)
+            .filter_map(|b| match &b.action {
+                ButtonAction::SoundBank { name, sounds }
+                    if !name.is_empty() && !sounds.is_empty() =>
+                {
+                    Some((name.clone(), sounds.clone()))
+                }
+                _ => None,
+            })
+            .collect()
     }
 }
+
+mod action;
+mod migrate;
+mod pages;
+#[cfg(test)]
+mod tests;
+mod walk;

@@ -2,6 +2,7 @@
 use crate::config::schema::{ButtonAction, ButtonConfig};
 use crate::editor::action_ui::Targets;
 use crate::engine;
+use crate::engine::actions::is_web_url;
 
 /// Motivo de "Testar" ficar desligado numa tecla sem ação.
 pub(crate) const NO_ACTION: &str = "Esta tecla ainda não tem ação";
@@ -11,11 +12,21 @@ pub(crate) fn button_problem(b: &ButtonConfig, targets: &Targets) -> Option<&'st
     if let Some(problem) = action_problem(&b.action, targets) {
         return Some(problem);
     }
-    match &b.long_press_action {
+    let long = match &b.long_press_action {
         Some(ButtonAction::None) => Some("Escolha a ação ao segurar, ou desative-a"),
         Some(long) => action_problem(long, targets),
         None => None,
-    }
+    };
+    long.or_else(|| match &b.double_tap_action {
+        Some(ButtonAction::None) => Some("Escolha a ação do clique duplo, ou desative-a"),
+        Some(double) => action_problem(double, targets),
+        None => None,
+    })
+    .or_else(|| match &b.toggled_action {
+        Some(ButtonAction::None) => Some("Escolha a ação do segundo toque, ou desative-a"),
+        Some(second) => action_problem(second, targets),
+        None => None,
+    })
 }
 
 /// Problema de uma ação. "Nenhuma" não é problema: a tecla só não faz nada.
@@ -27,10 +38,31 @@ pub(crate) fn action_problem(a: &ButtonAction, targets: &Targets) -> Option<&'st
         ButtonAction::Hotkey { keys } if !keys.iter().all(|k| engine::actions::is_valid_key(k)) => {
             Some("O atalho tem uma tecla desconhecida")
         }
+        ButtonAction::Obs { command, target }
+            if command.needs_target() && target.trim().is_empty() =>
+        {
+            Some("Escolha a cena ou a entrada do OBS")
+        }
+        ButtonAction::PlaySound { path } if path.trim().is_empty() => {
+            Some("Escolha o arquivo de som")
+        }
+        ButtonAction::PlaySoundBank { bank, index, .. }
+            if targets
+                .sound_banks()
+                .get(bank)
+                .is_none_or(|sounds| *index >= sounds.len()) =>
+        {
+            Some("Escolha o banco e o som")
+        }
+        ButtonAction::RunCommand { command } if command.trim().is_empty() => {
+            Some("Digite o comando que a tecla roda")
+        }
         ButtonAction::LaunchApp { path, .. } if path.trim().is_empty() => {
             Some("Escolha o programa que a tecla abre")
         }
-        ButtonAction::HttpWebhook { url, .. } if !is_http_url(url) => {
+        ButtonAction::HttpWebhook { url, .. } | ButtonAction::OpenUrl { url }
+            if !is_web_url(url) =>
+        {
             Some("A URL precisa começar com http:// ou https://")
         }
         ButtonAction::SwitchPage { page } if !targets.has_page(*page) => {
@@ -39,15 +71,14 @@ pub(crate) fn action_problem(a: &ButtonAction, targets: &Targets) -> Option<&'st
         ButtonAction::SwitchProfile { profile } if !targets.has_profile(*profile) => {
             Some("Escolha o perfil de destino")
         }
+        ButtonAction::MultiAction { steps } if steps.is_empty() => {
+            Some("Adicione ao menos um passo à multi-ação")
+        }
+        ButtonAction::MultiAction { steps } => {
+            steps.iter().find_map(|step| action_problem(step, targets))
+        }
         _ => None,
     }
-}
-
-fn is_http_url(url: &str) -> bool {
-    let url = url.trim().to_ascii_lowercase();
-    ["http://", "https://"]
-        .iter()
-        .any(|scheme| url.len() > scheme.len() && url.starts_with(scheme))
 }
 
 #[cfg(test)]
@@ -63,6 +94,27 @@ mod tests {
         ButtonAction::Hotkey {
             keys: keys.iter().map(|k| k.to_string()).collect(),
         }
+    }
+
+    #[test]
+    fn a_multi_action_reports_no_steps_and_a_broken_step() {
+        let t = targets();
+        let multi = |steps| ButtonAction::MultiAction { steps };
+        assert!(action_problem(&multi(vec![]), &t).is_some());
+        assert!(action_problem(&multi(vec![hotkey(&["ctrl", "c"]), hotkey(&[])]), &t).is_some());
+        assert_eq!(
+            action_problem(&multi(vec![hotkey(&["ctrl", "c"])]), &t),
+            None
+        );
+    }
+
+    #[test]
+    fn a_second_touch_without_an_action_is_reported() {
+        let mut b = ButtonConfig::blank();
+        b.action = hotkey(&["ctrl", "c"]);
+        assert_eq!(button_problem(&b, &targets()), None);
+        b.toggled_action = Some(ButtonAction::None);
+        assert!(button_problem(&b, &targets()).is_some());
     }
 
     fn webhook(url: &str) -> ButtonAction {
@@ -88,6 +140,24 @@ mod tests {
         assert!(action_problem(&webhook("https://"), &t).is_some());
         assert!(action_problem(&webhook("ftp://host"), &t).is_some());
         assert_eq!(action_problem(&webhook(" HTTPS://host/a "), &t), None);
+    }
+
+    #[test]
+    fn a_bank_sound_needs_a_bank_that_has_it() {
+        let mut cfg = AppConfig::default();
+        cfg.page_mut().buttons[0].action = ButtonAction::SoundBank {
+            name: "Risos".into(),
+            sounds: vec!["/a.ogg".into()],
+        };
+        let t = Targets::from(&cfg);
+        let play = |bank: &str, index| ButtonAction::PlaySoundBank {
+            bank: bank.into(),
+            index,
+            volume: 1.0,
+        };
+        assert_eq!(action_problem(&play("Risos", 0), &t), None);
+        assert!(action_problem(&play("Risos", 1), &t).is_some());
+        assert!(action_problem(&play("", 0), &t).is_some());
     }
 
     #[test]

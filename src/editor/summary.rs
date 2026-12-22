@@ -2,17 +2,22 @@
 use crate::config::schema::ButtonAction;
 use crate::editor::action_ui::{media_label, Targets};
 use crate::strings::{t, tf};
-use std::path::Path;
 
 /// Uma linha para o usuário; `None` quando a tecla não tem ação.
 pub(crate) fn action_summary(a: &ButtonAction, targets: &Targets) -> Option<String> {
     let text = match a {
-        ButtonAction::None => return None,
+        ButtonAction::None | ButtonAction::PressHold { .. } | ButtonAction::DoubleTap { .. } => {
+            return None
+        }
         ButtonAction::Hotkey { keys } if keys.is_empty() => t("Atalho vazio").to_string(),
         ButtonAction::Hotkey { keys } => tf("Atalho: {}", &[&chord(keys)]),
         ButtonAction::LaunchApp { path, .. } => match program_name(path) {
             Some(name) => tf("Abre: {}", &[&name]),
             None => t("Abre um programa").to_string(),
+        },
+        ButtonAction::OpenUrl { url } => match host(url) {
+            Some(host) => tf("Abre o site {}", &[&host]),
+            None => t("Abre um site").to_string(),
         },
         ButtonAction::HttpWebhook { url, method, .. } => match host(url) {
             Some(host) => tf("Web: {} {}", &[&method.to_uppercase(), &host]),
@@ -28,8 +33,58 @@ pub(crate) fn action_summary(a: &ButtonAction, targets: &Targets) -> Option<Stri
             None => t("Troca de perfil").to_string(),
         },
         ButtonAction::OpenMixer => t("Abre o mixer de volume").to_string(),
+        ButtonAction::TypeText { text } if text.is_empty() => t("Digita um texto").to_string(),
+        ButtonAction::TypeText { text } => tf("Digita: {}", &[&preview(text)]),
+        ButtonAction::Delay { ms } => tf("Espera {} ms", &[ms]),
+        ButtonAction::MultiAction { steps } if steps.is_empty() => {
+            t("Multi-ação sem passos").to_string()
+        }
+        ButtonAction::MultiAction { steps } => tf("Multi-ação: {} passos", &[&steps.len()]),
+        ButtonAction::NextPage => t("Vai para a próxima página").to_string(),
+        ButtonAction::PreviousPage => t("Volta à página anterior").to_string(),
+        ButtonAction::RunCommand { command } if command.trim().is_empty() => {
+            t("Comando vazio").to_string()
+        }
+        ButtonAction::RunCommand { command } => tf("Roda: {}", &[&preview(command)]),
+        ButtonAction::Brightness { delta } if *delta >= 0 => tf("Brilho +{}%", &[delta]),
+        ButtonAction::Brightness { delta } => tf("Brilho {}%", &[delta]),
+        ButtonAction::Clock => t("Relógio (hora e data)").to_string(),
+        ButtonAction::Monitor { metric } => tf(
+            "Monitor: {}",
+            &[&t(super::monitor_ui::metric_label(*metric))],
+        ),
+        ButtonAction::PlaySound { path } => match sound_name(path) {
+            Some(name) => tf("Toca: {}", &[&name]),
+            None => t("Toca um som").to_string(),
+        },
+        ButtonAction::Obs { command, target } if target.is_empty() => {
+            tf("OBS: {}", &[&t(super::obs_ui::command_label(*command))])
+        }
+        ButtonAction::Obs { command, target } => tf(
+            "OBS: {} · {}",
+            &[&t(super::obs_ui::command_label(*command)), target],
+        ),
+        ButtonAction::SoundBank { name, .. } if name.trim().is_empty() => {
+            t("Banco de sons").to_string()
+        }
+        ButtonAction::PlaySoundBank { bank, .. } if bank.is_empty() => {
+            t("Som do banco").to_string()
+        }
+        ButtonAction::SoundBank { name, .. } => tf("Banco: {}", &[name]),
+        ButtonAction::PlaySoundBank { bank, index, .. } => {
+            tf("Banco {}: som {}", &[bank, &(index + 1)])
+        }
+        ButtonAction::StopAllSounds => t("Parar todos os sons").to_string(),
     };
     Some(text)
+}
+
+/// Nome do arquivo de som sem a extensão ("/sons/aplausos.ogg" vira "aplausos").
+pub(crate) fn sound_name(path: &str) -> Option<String> {
+    std::path::Path::new(path.trim())
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty())
 }
 
 /// Nome curto do programa: "C:\...\Teams.exe" vira "Teams"; um app da Loja
@@ -43,13 +98,31 @@ pub(crate) fn program_name(path: &str) -> Option<String> {
         let package = family.split('_').next().unwrap_or(family);
         return package.rsplit('.').next().map(str::to_string);
     }
-    Path::new(path)
-        .file_stem()
-        .map(|s| s.to_string_lossy().to_string())
+    let file = path.rsplit(['/', '\\']).next().unwrap_or_default();
+    let stem = match file.rsplit_once('.') {
+        Some((stem, _)) if !stem.is_empty() => stem,
+        _ => file,
+    };
+    (!stem.is_empty()).then(|| stem.to_string())
+}
+
+const PREVIEW_CHARS: usize = 24;
+
+/// Começo do texto digitado, em uma linha; o texto pode ser uma senha, então não vai inteiro.
+fn preview(text: &str) -> String {
+    let one_line: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let mut shown: String = one_line.chars().take(PREVIEW_CHARS).collect();
+    if one_line.chars().count() > PREVIEW_CHARS {
+        shown.push('…');
+    }
+    shown
 }
 
 /// "ctrl", "shift", "m" vira "Ctrl + Shift + M".
-fn chord(keys: &[String]) -> String {
+pub(crate) fn chord(keys: &[String]) -> String {
     keys.iter()
         .map(|k| {
             let mut chars = k.chars();
@@ -115,6 +188,28 @@ mod tests {
             !text.contains("secret") && !text.contains("token"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn typed_text_is_shortened_and_kept_on_one_line() {
+        let long = "uma senha muito longa\nem duas linhas";
+        let text = summary(ButtonAction::TypeText { text: long.into() }).unwrap();
+        assert!(!text.contains('\n'), "{text:?}");
+        assert!(text.ends_with('…'), "{text:?}");
+        assert!(!text.contains("duas linhas"), "{text:?}");
+        let short = summary(ButtonAction::TypeText { text: "oi".into() }).unwrap();
+        assert!(short.ends_with("oi") && !short.contains('…'), "{short}");
+    }
+
+    #[test]
+    fn multi_action_and_delay_say_what_they_do() {
+        let steps = vec![ButtonAction::NextPage, ButtonAction::Delay { ms: 10 }];
+        let multi = summary(ButtonAction::MultiAction { steps }).unwrap();
+        assert!(multi.contains('2'), "{multi}");
+        let delay = summary(ButtonAction::Delay { ms: 750 }).unwrap();
+        assert!(delay.contains("750"), "{delay}");
+        assert!(summary(ButtonAction::NextPage).is_some());
+        assert!(summary(ButtonAction::PreviousPage).is_some());
     }
 
     #[test]
