@@ -144,8 +144,8 @@ pub(crate) fn fc_match_file(pattern: &str) -> Option<std::path::PathBuf> {
 
 /// A conexão local veio de um processo do mesmo usuário? A porta de controle é TCP em
 /// 127.0.0.1, onde qualquer usuário da máquina conecta. No Linux o dono de cada socket está em
-/// `/proc/net/tcp`; sem essa tabela (ou no Windows, que não tem uma equivalente sem API nativa)
-/// a conexão é aceita, como antes.
+/// `/proc/net/tcp`; sem essa tabela a conexão é recusada. No Windows, que não tem uma equivalente
+/// sem API nativa, ela é aceita (pendência em `evals/hardware-checklist.md`).
 pub(crate) fn same_user(conn: &std::net::TcpStream) -> bool {
     #[cfg(target_os = "linux")]
     {
@@ -157,8 +157,9 @@ pub(crate) fn same_user(conn: &std::net::TcpStream) -> bool {
             std::fs::read_to_string(PROC_NET_TCP),
             std::fs::metadata("/proc/self").map(|m| m.uid()),
         ) else {
-            log::warn!("dono da conexão de controle desconhecido: {PROC_NET_TCP} ilegível");
-            return true;
+            // Sem saber o dono, recusa: aceitar abriria a porta a qualquer usuário da máquina.
+            log::error!("conexão de controle recusada: {PROC_NET_TCP} ilegível, dono desconhecido");
+            return false;
         };
         // Cliente que já fechou não aparece (ou aparece sem dono): não há a quem responder.
         tcp_owner(&table, peer, local) == Some(me)

@@ -1,5 +1,5 @@
 //! Ações prontas do Omarchy (Arch + Hyprland), só oferecidas onde ele está instalado. São comandos
-//! comuns ("Comando"): dá para abrir a tecla e mudar o número da área ou a opção.
+//! comuns ("Comando"): dá para abrir a tecla e mudar a opção.
 use super::{Preset, APPS, DEVICE, KEYS, MEDIA, NAV};
 use crate::config::schema::ButtonAction;
 
@@ -10,15 +10,11 @@ const RECORD_SCREEN: &str = "omarchy capture screenrecording --stop-recording ||
 
 /// Nome, ícone, cor e comando de cada ação, na ordem da biblioteca.
 #[rustfmt::skip]
-const ACTIONS: [(&str, &str, [u8; 3], &str); 20] = [
+const ACTIONS: [(&str, &str, [u8; 3], &str); 16] = [
     ("Menu do Omarchy", "lucide:menu", APPS, "omarchy menu toggle root"),
     ("Terminal", "lucide:terminal", APPS, "omarchy launch terminal"),
     ("Navegador", "globe", APPS, "omarchy launch browser"),
     ("Arquivos", "folder", APPS, "omarchy launch files"),
-    ("Área 1", "lucide:layout-grid", NAV, "hyprctl dispatch 'hl.dsp.focus({ workspace = 1 })'"),
-    ("Área 2", "lucide:layout-grid", NAV, "hyprctl dispatch 'hl.dsp.focus({ workspace = 2 })'"),
-    ("Área 3", "lucide:layout-grid", NAV, "hyprctl dispatch 'hl.dsp.focus({ workspace = 3 })'"),
-    ("Área 4", "lucide:layout-grid", NAV, "hyprctl dispatch 'hl.dsp.focus({ workspace = 4 })'"),
     ("Próxima área", "lucide:arrow-right", NAV, "hyprctl dispatch 'hl.dsp.focus({ workspace = \"m+1\" })'"),
     ("Área anterior", "lucide:arrow-left", NAV, "hyprctl dispatch 'hl.dsp.focus({ workspace = \"m-1\" })'"),
     ("Trocar tema", "lucide:palette", DEVICE, "omarchy theme switcher"),

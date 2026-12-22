@@ -82,7 +82,7 @@ fn the_editor_opens_dialogs_only_through_the_shared_modal() {
 }
 
 /// Componentes de interface cruas do egui só podem viver em `widgets.rs` e `widgets/`. Todo o resto do editor
-/// usa os wrappers canônicos (`text_field`, `secondary_button`, `slider`,
+/// usa os wrappers canônicos (`text_field`, `button`, `slider`,
 /// `combo_box`, `scroll_area`, `checkbox`, `pill`, `icon_button`, `segment`, `status_chip`,
 /// `swatch`, `fold`, `modal`), que padronizam altura, raio, contraste e rótulo falado.
 #[test]

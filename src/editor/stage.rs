@@ -13,10 +13,8 @@ use eframe::egui::{
 
 const STAGE_MARGIN: f32 = 16.0;
 const STAGE_FOOTER_HEIGHT: f32 = 30.0;
-/// Moldura da tecla de atalho, espaços entre as peças e folga do texto monoespaçado.
-const HINT_CHROME: f32 = 48.0;
 const PAGE_TABS_HEIGHT: f32 = 40.0;
-// Título e três passos de uma linha, com margens; medido na tela (o antigo 120 cortava o fim).
+// Título, três passos de uma linha e os modelos, com margens; medido na tela.
 const GUIDE_HEIGHT: f32 = 210.0;
 const BANNER_HEIGHT: f32 = 60.0;
 const BADGE_STROKE: f32 = 1.0;
@@ -164,9 +162,6 @@ fn paint_device_body(p: &egui::Painter, rect: Rect, pal: &Palette, accent: Color
     p.rect_filled(led_rect, CornerRadius::from(LED_RADIUS), led);
 }
 
-const BEAUTIFY_HINT: &str =
-    "Cor da categoria, fundo em degradê, rótulo e ícone nas teclas que não têm. Ctrl+Z desfaz.";
-
 /// Deslize da grade ao trocar de página (vem do lado da página nova) e a escala da tecla apertada.
 const SLIDE_TIME: f32 = 0.16;
 const SLIDE_SHARE: f32 = 0.6;
@@ -242,29 +237,7 @@ pub(crate) fn neighbor(keys: &[Rect], from: usize, dir: egui::Vec2) -> Option<us
         .map(|(i, _)| i)
 }
 
-/// Atalhos do palco em forma de tecla, para quem não sabe que eles existem.
-fn shortcut_hints(ui: &mut Ui, pal: &Palette) {
-    for (key, what) in SHORTCUTS {
-        // Palco estreito: as dicas que não cabem ficam de fora em vez de sair cortadas.
-        let font = egui::FontId::proportional(text::CAPTION);
-        let need = ui.ctx().fonts_mut(|f| {
-            let mut w = |s: &str| {
-                f.layout_no_wrap(s.to_string(), font.clone(), Color32::WHITE)
-                    .size()
-                    .x
-            };
-            w(t(key)) + w(t(what))
-        }) + HINT_CHROME;
-        if ui.available_width() < need {
-            break;
-        }
-        widgets::kbd(ui, t(key), pal);
-        ui.label(RichText::new(t(what)).size(text::CAPTION).color(pal.muted));
-        ui.add_space(space::SM);
-    }
-}
-
-/// Os atalhos do palco num balão, depois que a barra de dicas some.
+/// Os atalhos do palco num balão, atrás de um "?" (à vista seriam ruído permanente).
 fn shortcuts_button(ui: &mut Ui, pal: &Palette) {
     let resp = widgets::icon_button(
         ui,
@@ -306,7 +279,7 @@ fn empty_guide(ui: &mut Ui, pal: &Palette, accent: Color32, width: f32) -> Optio
                 });
                 let steps = [
                     "Clique numa tecla do aparelho",
-                    "Escolha uma ação em Ações, ou arraste-a até a tecla",
+                    "Escolha o que ela faz em Ações",
                     "Ajuste texto, cor e ícone no painel à direita",
                 ];
                 for (n, step) in steps.iter().enumerate() {
@@ -425,8 +398,7 @@ impl App {
         if page_blank {
             if let Some(i) = empty_guide(ui, pal, accent, rect.width()) {
                 let template = &super::templates::TEMPLATES[i];
-                let snapshot = g.cfg.clone();
-                super::templates::fill(template, g.cfg.page_mut(), &self.presets, &snapshot);
+                super::templates::fill(template, g.cfg.page_mut(), &self.presets);
                 self.touch();
                 self.toasts.push(
                     tf("Página {} pronta · Ctrl+Z desfaz", &[&t(template.name)]),
@@ -434,44 +406,9 @@ impl App {
                 );
             }
         } else {
-            let beautify = ui
-                .allocate_ui(vec2(rect.width(), STAGE_FOOTER_HEIGHT), |ui| {
-                    ui.horizontal(|ui| {
-                        // O botão fica à direita; as dicas usam o que sobra à esquerda.
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let clicked = widgets::button(
-                                ui,
-                                Some("wand-sparkles"),
-                                "Organizar cores",
-                                widgets::ButtonKind::Ghost,
-                                true,
-                                0.0,
-                                pal,
-                            )
-                            .on_hover_text(t(BEAUTIFY_HINT))
-                            .clicked();
-                            let hints = self.memory.shows_hints();
-                            ui.with_layout(
-                                egui::Layout::left_to_right(egui::Align::Center),
-                                |ui| {
-                                    // Nas primeiras aberturas, as dicas à vista; depois, um "?".
-                                    if hints {
-                                        shortcut_hints(ui, pal);
-                                    } else {
-                                        shortcuts_button(ui, pal);
-                                    }
-                                },
-                            );
-                            clicked
-                        })
-                        .inner
-                    })
-                    .inner
-                })
-                .inner;
-            if beautify {
-                self.beautify_page(g);
-            }
+            ui.allocate_ui(vec2(rect.width(), STAGE_FOOTER_HEIGHT), |ui| {
+                ui.horizontal(|ui| shortcuts_button(ui, pal));
+            });
         }
         events
     }

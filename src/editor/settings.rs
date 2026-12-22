@@ -184,21 +184,13 @@ impl App {
                 }
             }
         });
+        // No alto contraste o destaque é fixo e no Omarchy vem do tema: a escolha não valeria.
+        let fixed = g.cfg.ui.theme == Theme::HighContrast
+            || (g.cfg.ui.theme == Theme::Omarchy && omarchy::current().is_some());
+        if fixed {
+            return;
+        }
         widgets::section(ui, "Cor de destaque", pal);
-        if g.cfg.ui.theme == Theme::HighContrast {
-            ui.label(widgets::hint(
-                t("No alto contraste o destaque é sempre amarelo"),
-                pal,
-            ));
-            return;
-        }
-        if g.cfg.ui.theme == Theme::Omarchy && omarchy::current().is_some() {
-            ui.label(widgets::hint(
-                t("A cor de destaque segue o tema do Omarchy"),
-                pal,
-            ));
-            return;
-        }
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = SWATCH_GAP;
             let custom = ui.color_edit_button_srgb(&mut g.cfg.ui.accent);
@@ -235,18 +227,8 @@ impl App {
                 }
             }
         });
-        ui.label(widgets::hint(
-            t("Ctrl + e Ctrl − também aumentam e diminuem, até a próxima abertura."),
-            pal,
-        ));
         widgets::section(ui, "Movimento", pal);
-        if widgets::checkbox(
-            ui,
-            &mut g.cfg.ui.reduce_motion,
-            t("Reduzir movimento (sem deslizes nem transições)"),
-        )
-        .changed()
-        {
+        if widgets::checkbox(ui, &mut g.cfg.ui.reduce_motion, t("Reduzir movimento")).changed() {
             self.dirty = true;
         }
     }
@@ -296,12 +278,10 @@ impl App {
             // Ao vivo: o aparelho muda enquanto arrasta (gravar na config vem depois, sozinho).
             let _ = shell::send(&format!("brightness {}", g.cfg.ui.brightness));
         }
-        let note = if g.connected {
-            t("Muda no aparelho enquanto você arrasta.")
-        } else {
-            t("Sem aparelho conectado: vale a partir da próxima conexão.")
-        };
-        ui.label(RichText::new(note).size(text::CAPTION).color(pal.muted));
+        if !g.connected {
+            let note = t("Sem aparelho conectado: vale a partir da próxima conexão.");
+            ui.label(RichText::new(note).size(text::CAPTION).color(pal.muted));
+        }
         widgets::section(ui, "Apagar a tela sem uso", pal);
         let name = |m: u16| {
             if m == 0 {
@@ -325,17 +305,13 @@ impl App {
             &sleep_choices_refs,
             pal,
         );
-        if sleep_selected != name(current) {
-            let new_val = crate::config::schema::SLEEP_CHOICES
-                .iter()
-                .position(|m| name(*m) == sleep_selected)
-                .map(|i| i as u16)
-                .unwrap_or(current);
-            g.cfg.ui.sleep_minutes = new_val;
+        let chosen = crate::config::schema::SLEEP_CHOICES
+            .into_iter()
+            .find(|m| name(*m) == sleep_selected);
+        if let Some(minutes) = chosen.filter(|m| *m != current) {
+            g.cfg.ui.sleep_minutes = minutes;
             self.dirty = true;
         }
-        let hint = t("O primeiro toque só acende a tela, sem disparar a tecla.");
-        ui.label(RichText::new(hint).size(text::CAPTION).color(pal.muted));
     }
 
     fn about_section(&mut self, ui: &mut egui::Ui, pal: &Palette) {
@@ -358,13 +334,10 @@ impl App {
         }
     }
 
-    /// Reconectar e o autoteste ficam com o aparelho, onde se procura por eles.
+    /// O autoteste fica com o aparelho, onde se procura por ele ("Reconectar" está no selo do topo).
     fn device_tools(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         widgets::section(ui, "Problemas com o aparelho", pal);
         let kind = widgets::ButtonKind::Secondary;
-        if widgets::button(ui, Some("refresh-cw"), "Reconectar", kind, true, 0.0, pal).clicked() {
-            let _ = shell::send("reconnect");
-        }
         if widgets::button(
             ui,
             Some("lucide:activity"),

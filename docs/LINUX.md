@@ -98,8 +98,9 @@ O serviço reconecta e redesenha as teclas sozinho quando o aparelho volta. A re
 suspensão automática do USB para ele (`power/control` = `on`); confira com
 `cat /sys/bus/usb/devices/*/power/control` na entrada do `0300:3010`.
 
-Se ele não volta e o `journalctl -k` mostra `error -110` ou `device not accepting address ... error
--62`, o computador nem consegue falar com ele: é o aparelho travado ou a ligação (cabo, porta, hub ou
+Se ele não volta e o `journalctl -k` mostra `error -110`, `error -71` (`can't set config` ou `device not
+accepting address`) ou `error -62`, o computador nem consegue falar com ele (o editor avisa "O aparelho não
+respondeu ao USB", e o `--probe` diz "sem interface HID"): é o aparelho travado ou a ligação (cabo, porta, hub ou
 energia), antes de qualquer programa. Desconecte, espere uns segundos e ligue numa porta de trás,
 direto, de preferência com outro cabo USB-C de dados.
 

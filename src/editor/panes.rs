@@ -10,6 +10,8 @@ const SWATCH_SIZE: f32 = 26.0;
 const SWATCH_RADIUS: f32 = 8.0;
 const SWATCH_GAP: f32 = 8.0;
 const SLIDER_MIN_WIDTH: f32 = 100.0;
+/// Tamanhos de fonte do rótulo, em px.
+const FONT_SIZE_RANGE: std::ops::RangeInclusive<f32> = 8.0..=48.0;
 /// Tempo entre os toques de um clique duplo recém-ligado (o toque simples espera esse tempo).
 const DOUBLE_TAP_WINDOW_MS: u64 = 300;
 /// Folga para a borda da caixa do valor.
@@ -91,7 +93,7 @@ fn color_picker(ui: &mut egui::Ui, label: &str, c: &mut RGBAColor) -> bool {
     changed
 }
 
-/// Rótulo (até 3 linhas, Enter quebra) e onde ele fica na tecla.
+/// Rótulo (até 3 linhas, Enter quebra); onde ele fica e o tamanho só com ele à mostra.
 fn label_section(ui: &mut egui::Ui, b: &mut ButtonConfig, pal: &Palette) -> bool {
     let mut changed = false;
     let label = widgets::section(ui, "Rótulo", pal);
@@ -104,6 +106,10 @@ fn label_section(ui: &mut egui::Ui, b: &mut ButtonConfig, pal: &Palette) -> bool
     )
     .labelled_by(label)
     .changed();
+    changed |= widgets::checkbox(ui, &mut b.appearance.show_text, t("Mostrar rótulo")).changed();
+    if !b.appearance.show_text {
+        return changed;
+    }
     let positions = [
         (TextPosition::Top, "Topo"),
         (TextPosition::Middle, "Meio"),
@@ -126,9 +132,7 @@ fn label_section(ui: &mut egui::Ui, b: &mut ButtonConfig, pal: &Palette) -> bool
             }
         }
     });
-    // Toggle para mostrar/ocultar o rótulo
-    changed |= widgets::checkbox(ui, &mut b.appearance.show_text, t("Mostrar rótulo")).changed();
-    changed
+    changed | font_size(ui, b, pal)
 }
 
 fn color_section(ui: &mut egui::Ui, b: &mut ButtonConfig, pal: &Palette) -> bool {
@@ -210,25 +214,14 @@ fn image_section(ui: &mut egui::Ui, b: &mut ButtonConfig, pal: &Palette) -> bool
             }
         });
     });
-    let hint = t("PNG, JPG, SVG ou ICO. Também dá para soltar o arquivo sobre a tecla.");
-    ui.label(
-        egui::RichText::new(hint)
-            .size(crate::editor::tokens::text::CAPTION)
-            .color(pal.muted),
-    );
     changed
 }
 
-fn font_section(ui: &mut egui::Ui, b: &mut ButtonConfig, pal: &Palette) -> bool {
-    let mut changed = false;
+fn font_size(ui: &mut egui::Ui, b: &mut ButtonConfig, pal: &Palette) -> bool {
     let label = widgets::section(ui, "Tamanho da fonte", pal);
-    fill_slider_width(ui, "48.0 px");
-    let mut font_size = b.appearance.font_size;
-    changed |= widgets::slider(ui, &mut font_size, 8.0..=48.0, " px")
+    widgets::slider_bar(ui, &mut b.appearance.font_size, FONT_SIZE_RANGE)
         .labelled_by(label)
-        .changed();
-    b.appearance.font_size = font_size;
-    changed
+        .changed()
 }
 
 pub fn appearance_pane(
@@ -239,7 +232,6 @@ pub fn appearance_pane(
 ) -> bool {
     // Três blocos: o que a tecla diz (rótulo e tamanho), a cor, e o desenho (ícone ou imagem).
     let mut changed = label_section(ui, b, pal);
-    changed |= font_section(ui, b, pal);
     widgets::divider(ui, pal);
     changed |= color_section(ui, b, pal);
     widgets::divider(ui, pal);
@@ -258,7 +250,11 @@ pub fn action_pane(
 ) -> bool {
     let pal = cx.pal;
     widgets::section(ui, "Ao tocar", pal);
+    let before = b.action.clone();
     let mut changed = action_editor(ui, cx, MAIN_ACTION_ID, &mut b.action, rec);
+    if b.action != before {
+        super::favicon::action_changed(b, &before);
+    }
     // Ir até a página (ou pasta) de destino para montar as teclas dela.
     if let ButtonAction::SwitchPage { page } = b.action {
         let kind = widgets::ButtonKind::Secondary;
@@ -283,8 +279,39 @@ pub fn action_pane(
             changed |= launch_advanced(ui, pal, MAIN_ACTION_ID, path, args);
         }
     }
-    // Ação principal em cima; os comportamentos extras (segurar, dois estados) num bloco à parte.
+    // Ação principal em cima; os comportamentos extras (segurar, clique duplo, dois estados)
+    // recolhidos em "Mais", que no título diz só os que estão ligados.
     widgets::divider(ui, pal);
+    let extras = [
+        ("Ao segurar", b.long_press_action.is_some()),
+        ("Clique duplo", b.double_tap_action.is_some()),
+        ("Dois estados", b.toggled_appearance.is_some()),
+    ];
+    let on: Vec<&str> = extras.iter().filter(|e| e.1).map(|e| t(e.0)).collect();
+    let summary = (!on.is_empty()).then(|| on.join(", "));
+    widgets::fold(
+        ui,
+        "fold-more",
+        "Mais",
+        summary,
+        !on.is_empty(),
+        pal,
+        |ui| {
+            changed |= extras_body(ui, cx, b, rec);
+        },
+    );
+    changed
+}
+
+/// Corpo de "Mais": uma seção recolhível para cada comportamento extra, como antes.
+fn extras_body(
+    ui: &mut egui::Ui,
+    cx: &PaneCtx,
+    b: &mut ButtonConfig,
+    rec: &mut Option<&'static str>,
+) -> bool {
+    let pal = cx.pal;
+    let mut changed = false;
     let long = b.long_press_action.as_ref().map(|a| {
         super::summary::action_summary(a, cx.targets).unwrap_or_else(|| t("sem ação").into())
     });
@@ -390,8 +417,6 @@ fn states_body(
         changed = true;
     }
     let Some(lit) = b.toggled_appearance.as_mut() else {
-        let hint = t("Ex.: microfone ligado/desligado, live no ar/fora do ar. Teclas do OBS já acendem sozinhas com o estado do OBS.");
-        ui.label(widgets::hint(hint, pal));
         return changed;
     };
     changed |= widgets::checkbox(
@@ -416,14 +441,8 @@ fn states_body(
         b.toggled_action = other.then_some(ButtonAction::None);
         changed = true;
     }
-    match b.toggled_action.as_mut() {
-        Some(a) => changed |= action_editor(ui, cx, "tact", a, rec),
-        None => {
-            ui.label(widgets::hint(
-                t("Sem isso, os dois toques fazem a ação de \"Ao tocar\"."),
-                pal,
-            ));
-        }
+    if let Some(a) = b.toggled_action.as_mut() {
+        changed |= action_editor(ui, cx, "tact", a, rec);
     }
     changed
 }

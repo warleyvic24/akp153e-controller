@@ -287,7 +287,7 @@ fn bank_sound_editor(
 fn stop_sounds_hint(ui: &mut egui::Ui, cx: &PaneCtx) -> bool {
     widgets::section(ui, "Parar todos os sons", cx.pal);
     ui.label(widgets::hint(
-        t("Mata todos os processos de som em execução"),
+        t("Para na hora os sons que as teclas estão tocando."),
         cx.pal,
     ));
     false

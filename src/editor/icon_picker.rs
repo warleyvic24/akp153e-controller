@@ -183,16 +183,6 @@ pub fn icon_section(
                 .size(tokens::text::CAPTION)
                 .color(pal.muted),
         );
-    } else if query.trim().is_empty() {
-        let msg = tf(
-            "{} ícones: busque por nome ou assunto.",
-            &[&icon_library::all().len()],
-        );
-        ui.label(
-            egui::RichText::new(msg)
-                .size(tokens::text::CAPTION)
-                .color(pal.muted),
-        );
     }
     changed
 }

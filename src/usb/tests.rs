@@ -196,3 +196,33 @@ mod random_reports {
         }
     }
 }
+
+/// "Reconectar" com o aparelho ausente tenta de novo na hora, em vez de esperar o backoff inteiro.
+#[test]
+fn reconnect_cuts_the_wait_between_attempts() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    tx.send(frame(0, 1)).unwrap();
+    tx.send(UsbCmd::Reconnect).unwrap();
+    let start = Instant::now();
+    assert!(wait_for_retry(&rx, Duration::from_secs(30)));
+    assert!(
+        start.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
+#[test]
+fn without_reconnect_the_whole_wait_passes_and_frames_are_dropped() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    tx.send(frame(0, 1)).unwrap();
+    let start = Instant::now();
+    assert!(!wait_for_retry(&rx, Duration::from_millis(80)));
+    assert!(start.elapsed() >= Duration::from_millis(80));
+    assert!(rx.try_recv().is_err(), "o quadro antigo foi descartado");
+    drop(tx);
+    // Canal fechado (serviço encerrando): espera o tempo normal, sem girar em falso.
+    let start = Instant::now();
+    assert!(!wait_for_retry(&rx, Duration::from_millis(80)));
+    assert!(start.elapsed() >= Duration::from_millis(80));
+}

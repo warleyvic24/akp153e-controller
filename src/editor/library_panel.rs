@@ -3,7 +3,6 @@
 //! arrasto que a WCAG 2.2, critério 2.5.7, pede).
 use super::stage::Dragged;
 use super::{widgets, App};
-use crate::config::schema::ButtonAction;
 use crate::editor::library::Preset;
 use crate::editor::theme::{self, Palette};
 use crate::editor::tokens::{radius, space, text};
@@ -20,13 +19,6 @@ const BADGE: f32 = 28.0;
 const BADGE_ICON: f32 = 16.0;
 const APPLY_TINT: f32 = 0.14;
 const APPLY_PAD: egui::Vec2 = egui::Vec2::new(8.0, 4.0);
-
-/// O que um quadro da biblioteca pediu: aplicar um preset ou criar uma ação personalizada.
-#[derive(Default)]
-struct Picked {
-    preset: Option<usize>,
-    custom: bool,
-}
 
 /// Minúsculas e sem acento, para "musica" achar "Música".
 fn fold(s: &str) -> String {
@@ -129,7 +121,7 @@ impl App {
             .fill(pal.panel)
             .stroke(Stroke::new(1.0_f32, pal.line))
             .inner_margin(Margin::same(PANEL_MARGIN as i8));
-        let mut picked = Picked::default();
+        let mut picked = None;
         let shown = egui::Panel::left("library")
             .exact_size(super::layout::LIBRARY_WIDTH)
             .resizable(false)
@@ -137,10 +129,6 @@ impl App {
             .show(root, |ui| {
                 let title = ui.label(RichText::new(t("Ações")).size(text::BODY_LG).strong());
                 widgets::heading(ctx, title.id);
-                ui.label(
-                    widgets::hint("Clique para aplicar ou arraste até uma tecla", pal)
-                        .size(text::CAPTION),
-                );
                 ui.add_space(space::SM);
                 let search = widgets::search_field(ui, &mut self.query, "Buscar ação", pal);
                 // Ctrl+F leva o foco à busca (ver `App::global_shortcuts`).
@@ -158,29 +146,26 @@ impl App {
             egui::accesskit::Role::Navigation,
             "Biblioteca de ações",
         );
-        if let Some(i) = picked.preset {
+        if let Some(i) = picked {
             self.apply_preset(g, self.selected, i);
-        }
-        if picked.custom {
-            self.apply_custom_action(g);
         }
         // No modo compacto a biblioteca ocupa o lugar do inspetor: escolhida a ação, ele volta
         // para mostrar o resultado.
-        if picked.preset.is_some() || picked.custom {
+        if picked.is_some() {
             self.library_open = false;
         }
     }
 
-    /// Grupos e linhas visíveis (todos, ou só os que casam com a busca).
+    /// Grupos e linhas visíveis (todos, ou só os que casam com a busca); devolve a ação clicada.
     fn library_list(
         &self,
         ui: &mut Ui,
         ctx: &egui::Context,
         pal: &Palette,
         accent: Color32,
-    ) -> Picked {
+    ) -> Option<usize> {
         ui.spacing_mut().item_spacing.y = ROW_GAP;
-        let mut picked = Picked::default();
+        let mut picked = None;
         let q = fold(self.query.trim());
         if q.is_empty() && !self.memory.recent.is_empty() {
             widgets::section(ui, "Recentes", pal);
@@ -195,7 +180,7 @@ impl App {
                     })
                     .inner;
                 if resp.clicked() {
-                    picked.preset = Some(i);
+                    picked = Some(i);
                 }
                 if resp.drag_started() {
                     egui::DragAndDrop::set_payload(ctx, Dragged::Preset(i));
@@ -216,7 +201,7 @@ impl App {
             shown += 1;
             let resp = library_row(ui, p, self.selected, pal, accent);
             if resp.clicked() {
-                picked.preset = Some(i);
+                picked = Some(i);
             }
             if resp.drag_started() {
                 egui::DragAndDrop::set_payload(ctx, Dragged::Preset(i));
@@ -226,22 +211,7 @@ impl App {
             let msg = tf("Nada encontrado para “{}”.", &[&self.query.trim()]);
             ui.label(RichText::new(msg).color(pal.muted));
         }
-        if q.is_empty() {
-            widgets::section(ui, "Outras", pal);
-            let custom = widgets::secondary_button(ui, "+ Ação personalizada", pal);
-            picked.custom = custom.clicked();
-        }
         picked
-    }
-
-    /// "Ação personalizada": a tecla selecionada vira um atalho vazio e o inspetor abre na aba Ação.
-    fn apply_custom_action(&mut self, g: &mut runtime::Shared) {
-        let Some(b) = g.cfg.page_mut().buttons.get_mut(self.selected) else {
-            return;
-        };
-        b.action = ButtonAction::Hotkey { keys: vec![] };
-        self.tab = super::inspector::TAB_ACTION;
-        self.touch();
     }
 }
 

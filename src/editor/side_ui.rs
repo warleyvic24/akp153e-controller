@@ -190,7 +190,7 @@ impl App {
                 ui.label(widgets::hint(&hint, pal));
             }
             ui.add_space(tokens::space::SM);
-            let note = t("Cada página tem a sua. Experimental: o desenho da faixa foi medido num AKP153E 0300:3010 por outro projeto; se aparecer cortado ou fora do lugar, avise.");
+            let note = t("Cada página tem a sua.");
             ui.label(
                 RichText::new(note)
                     .size(tokens::text::CAPTION)

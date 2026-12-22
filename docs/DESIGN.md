@@ -68,7 +68,7 @@ espaçamento artificial entre letras (só o logotipo "Keyforge" o tem).
 
 ## Retorno, orientação e preferências
 
-- **Rótulo da tecla**: até 3 linhas (Enter quebra), posição Topo/Meio/Base; no meio, por cima do ícone, leva sombra. O número da tecla só aparece em tecla vazia ou ao apontar, sobre plaqueta escura; a dica ao apontar diz nome e ação.
+- **Rótulo da tecla**: até 3 linhas (Enter quebra), posição Topo/Meio/Base; no meio, por cima do ícone, leva sombra. O número da tecla só aparece ao apontar, sobre plaqueta escura, ou na tecla vazia selecionada; a dica ao apontar diz nome e ação.
 - **Teclas vivas**: relógio (redesenhado na virada do minuto) e teclas do OBS, que mudam de cor com o estado do OBS.
   Volume (Vol+, Vol−, Mudo: porcentagem em cima, barra no pé; Mudo ligado fica vermelho e diz MUDO), tocando
   agora (Play/Pause com a capa escurecida, estado no canto, título e artista) e "Monitor" (CPU, RAM, temperatura;
@@ -94,14 +94,15 @@ espaçamento artificial entre letras (só o logotipo "Keyforge" o tem).
 - **Janela estreita** (`editor/layout.rs`): abaixo de biblioteca + inspetor + palco mínimo (984 pt), por
   exemplo numa faixa de um gerenciador lado a lado, a biblioteca sai e o botão "Ações" da barra a abre no
   lugar do inspetor (escolhida a ação, o inspetor volta). O inspetor encolhe até 260 pt; abaixo de 860 pt a
-  barra esconde o logotipo e o rótulo "Perfil"; dicas de atalho que não cabem ficam de fora.
+  barra esconde o logotipo.
 
 ## Ícones de sites
 
 Tecla "Abrir site" com o globo padrão troca o globo pelo ícone do site (`editor/favicon.rs`) quando a URL
 fica parada por 1,5 s: lê o `<head>` do próprio site (nenhum serviço de terceiros), prefere o maior ícone
 declarado ou SVG, depois `/apple-touch-icon.png` e `/favicon.ico`. Um ícone escolhido pelo usuário não é
-trocado.
+trocado. A tecla que vira "Site" no inspetor, ou passa a abrir outro site, volta ao globo e busca de novo; a
+tecla de site sem imagem nem rótulo também busca.
 
 ## Texto
 

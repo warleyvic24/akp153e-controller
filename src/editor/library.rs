@@ -1,4 +1,5 @@
-use crate::config::schema::{AppConfig, ButtonAction, Metric, ObsCommand};
+use super::action_kind::ActionKind;
+use crate::config::schema::{ButtonAction, Metric, ObsCommand};
 
 /// Ação pronta da biblioteca: aplicada a um botão define ação, ícone, rótulo e cor de fundo.
 /// Destino falso do preset "Pasta": aplicar cria a pasta e aponta a tecla para ela.
@@ -116,23 +117,6 @@ impl Preset {
     pub fn opens_app_picker(&self) -> bool {
         matches!(&self.action, ButtonAction::LaunchApp { path, .. } if path.is_empty())
     }
-
-    /// Presets de navegação guardam a ordem (0 = primeira); aqui viram o id real do destino.
-    pub fn resolved_action(&self, cfg: &AppConfig) -> ButtonAction {
-        match &self.action {
-            ButtonAction::SwitchPage { page: NEW_FOLDER } => self.action.clone(),
-            ButtonAction::SwitchPage { page } => ButtonAction::SwitchPage {
-                page: cfg.profiles[cfg.active_profile]
-                    .pages
-                    .get(*page as usize)
-                    .map_or(0, |p| p.id),
-            },
-            ButtonAction::SwitchProfile { profile } => ButtonAction::SwitchProfile {
-                profile: cfg.profiles.get(*profile as usize).map_or(0, |p| p.id),
-            },
-            other => other.clone(),
-        }
-    }
 }
 
 /// Preset do OBS: o nome e o ícone do comando.
@@ -187,48 +171,31 @@ pub fn presets() -> Vec<Preset> {
         ),
         p(
             "Mídia",
-            "Banco de sons",
-            "lucide:database",
-            MEDIA,
-            ButtonAction::SoundBank {
-                name: String::new(),
-                sounds: vec![],
-            },
-        ),
-        p(
-            "Mídia",
-            "Som do banco",
-            "lucide:circle-play",
-            MEDIA,
-            ButtonAction::PlaySoundBank {
-                bank: String::new(),
-                index: 0,
-                volume: 1.0,
-            },
-        ),
-        p(
-            "Mídia",
             "Parar todos os sons",
             "lucide:circle-stop",
             MEDIA,
             ButtonAction::StopAllSounds,
         ),
-        p("Edição", "Copiar", "copy", KEYS, hotkey(&["ctrl", "c"])),
-        p("Edição", "Colar", "paste", KEYS, hotkey(&["ctrl", "v"])),
         p(
-            "Edição",
-            "Recortar",
-            "lucide:scissors",
+            "Teclado",
+            "Atalho",
+            "keyboard",
             KEYS,
-            hotkey(&["ctrl", "x"]),
+            ActionKind::Hotkey.default_action(),
         ),
-        p("Edição", "Desfazer", "undo", KEYS, hotkey(&["ctrl", "z"])),
         p(
-            "Edição",
-            "Salvar",
-            "lucide:save",
+            "Teclado",
+            "Digitar texto",
+            "lucide:type",
             KEYS,
-            hotkey(&["ctrl", "s"]),
+            ActionKind::TypeText.default_action(),
+        ),
+        p(
+            "Teclado",
+            "Multi-ação",
+            "lucide:list-ordered",
+            KEYS,
+            ActionKind::Multi.default_action(),
         ),
         p("Sistema", "Captura", "lucide:camera", KEYS, screenshot()),
         p(
@@ -279,31 +246,31 @@ pub fn presets() -> Vec<Preset> {
         ),
         p(
             "Navegação",
-            "Página 1",
+            "Ir para página",
             "page",
             NAV,
-            ButtonAction::SwitchPage { page: 0 },
+            ActionKind::SwitchPage.default_action(),
         ),
         p(
             "Navegação",
-            "Página 2",
-            "page",
+            "Próxima página",
+            "next",
             NAV,
-            ButtonAction::SwitchPage { page: 1 },
+            ActionKind::NextPage.default_action(),
         ),
         p(
             "Navegação",
-            "Perfil 1",
+            "Página anterior",
+            "prev",
+            NAV,
+            ActionKind::PreviousPage.default_action(),
+        ),
+        p(
+            "Navegação",
+            "Trocar perfil",
             "user",
             NAV,
-            ButtonAction::SwitchProfile { profile: 0 },
-        ),
-        p(
-            "Navegação",
-            "Perfil 2",
-            "user",
-            NAV,
-            ButtonAction::SwitchProfile { profile: 1 },
+            ActionKind::SwitchProfile.default_action(),
         ),
         p(
             "Aparelho",
@@ -356,7 +323,7 @@ pub fn presets() -> Vec<Preset> {
     list
 }
 
-/// O mais usado num stream deck primeiro; atalhos de edição (Ctrl+C...) por último.
+/// O mais usado num stream deck primeiro; atalhos do sistema por último.
 fn in_order(list: &mut [Preset]) {
     list.sort_by_key(|p| {
         CATEGORY_ORDER
@@ -370,13 +337,13 @@ fn in_order(list: &mut [Preset]) {
 const CATEGORY_ORDER: [&str; 10] = [
     "Mídia",
     "Aplicativos",
+    "Teclado",
     omarchy::CATEGORY,
     "Web",
     "OBS",
     "Navegação",
     "Aparelho",
     "Sistema",
-    "Edição",
     "",
 ];
 
@@ -386,27 +353,14 @@ mod omarchy;
 mod tests {
     use super::*;
 
+    /// Todo tipo de ação do inspetor tem ao menos uma entrada na biblioteca.
     #[test]
-    fn navigation_presets_resolve_to_real_ids() {
-        let mut cfg = AppConfig::default();
-        cfg.profiles[0].add_page("B");
-        cfg.profiles[0].pages[1].id = 7;
-        let p = presets()
-            .into_iter()
-            .find(|p| p.label == "Página 2")
-            .unwrap();
-        assert_eq!(
-            p.resolved_action(&cfg),
-            ButtonAction::SwitchPage { page: 7 }
-        );
-        let missing = presets()
-            .into_iter()
-            .find(|p| p.label == "Perfil 2")
-            .unwrap();
-        assert_eq!(
-            missing.resolved_action(&cfg),
-            ButtonAction::SwitchProfile { profile: 0 }
-        );
+    fn the_library_offers_every_kind_of_action() {
+        let list = presets();
+        for kind in ActionKind::PICKER {
+            let found = list.iter().any(|p| ActionKind::of(&p.action) == kind);
+            assert!(found || kind == ActionKind::None, "{kind:?}");
+        }
     }
 
     /// No Linux o Super não tem significado padrão (Win+D, Win+L, Win+Shift+S são do Windows).

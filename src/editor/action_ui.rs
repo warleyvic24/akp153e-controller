@@ -217,11 +217,8 @@ pub fn action_editor(
         | ButtonAction::PlaySoundBank { .. }
         | ButtonAction::StopAllSounds => sound_ui::sound_editor(ui, cx, a, id == MAIN_ACTION_ID),
         ButtonAction::Monitor { metric } => super::monitor_ui::monitor_editor(ui, cx, metric),
-        ButtonAction::Clock => {
-            ui.label(widgets::hint(t(CLOCK_HINT), cx.pal));
-            false
-        }
         ButtonAction::None
+        | ButtonAction::Clock
         | ButtonAction::NextPage
         | ButtonAction::PreviousPage
         | ButtonAction::PressHold { .. }
@@ -230,22 +227,11 @@ pub fn action_editor(
     changed
 }
 
-const CLOCK_HINT: &str =
-    "Mostra a hora e a data na tecla, atualizadas a cada minuto (no fuso do sistema).";
-#[cfg(windows)]
-const COMMAND_HINT: &str =
-    "Roda no cmd (ex.: start ms-settings:). Sem janela; a saída não aparece.";
-#[cfg(not(windows))]
-const COMMAND_HINT: &str =
-    "Roda no sh (ex.: playerctl play-pause, notify-send oi). A saída não aparece.";
-
 fn command_editor(ui: &mut egui::Ui, cx: &PaneCtx, command: &mut String) -> bool {
     let label = widgets::section(ui, "Linha de comando", cx.pal);
-    let changed = widgets::text_area(ui, command, "", cx.pal, 2)
+    widgets::text_area(ui, command, "", cx.pal, 2)
         .labelled_by(label)
-        .changed();
-    ui.label(widgets::hint(t(COMMAND_HINT), cx.pal));
-    changed
+        .changed()
 }
 
 /// Aumentar ou diminuir, e de quanto.
@@ -547,14 +533,15 @@ fn hotkey_recorder(
             Some("eraser"),
             "Limpar",
             widgets::ButtonKind::Ghost,
-            true,
+            !keys.is_empty(),
             0.0,
             cx.pal,
         );
+        let enabled = !keys.is_empty();
         clear.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::Button, true, t("Limpar atalho"))
+            egui::WidgetInfo::labeled(egui::Role::Button, enabled, t("Limpar atalho"))
         });
-        if clear.clicked() {
+        if clear.clicked() && enabled {
             keys.clear();
             changed = true;
         }

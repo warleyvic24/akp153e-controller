@@ -226,7 +226,12 @@ fn extract_response_text(json: &serde_json::Value) -> Option<String> {
             let icon_px = json.get("icon_px").and_then(|v| v.as_u64())?;
             // Um serviço mais antigo não conta as quedas.
             let drops = json.get("drops").and_then(|v| v.as_u64()).unwrap_or(0);
-            Some(format!("{} {icon_px} {drops}", connected as u8))
+            // Nem o motivo da ausência; o editor o lê como "desconectado".
+            let absence = json
+                .get("absence")
+                .and_then(|v| v.as_str())
+                .unwrap_or("unplugged");
+            Some(format!("{} {icon_px} {drops} {absence}", connected as u8))
         }
         "selftest" => {
             let ok = json.get("ok").and_then(|v| v.as_bool())?;
@@ -480,6 +485,16 @@ mod tests {
     fn a_reply_without_text_is_reported() {
         let err = try_send(&fake_service("{\"version\":1}\n"), "status").unwrap_err();
         assert!(matches!(err, ShellError::EmptyReply), "{err:?}");
+    }
+
+    /// O status vira "conectado px quedas motivo"; um serviço antigo, sem motivo, dá "unplugged".
+    #[test]
+    fn the_status_text_carries_the_absence() {
+        let new = serde_json::json!({"resp": "status", "connected": false, "icon_px": 100,
+            "drops": 4, "absence": "no-hid"});
+        assert_eq!(extract_response_text(&new).unwrap(), "0 100 4 no-hid");
+        let old = serde_json::json!({"resp": "status", "connected": true, "icon_px": 100});
+        assert_eq!(extract_response_text(&old).unwrap(), "1 100 0 unplugged");
     }
 
     #[test]

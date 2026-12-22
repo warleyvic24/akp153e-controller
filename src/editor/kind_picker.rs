@@ -1,6 +1,6 @@
-//! Escolha do tipo de ação no inspetor. Tecla vazia: a grade com todos os tipos, aberta (é a
-//! decisão a tomar). Tecla já configurada: uma linha só ("App ▾") que abre a mesma grade num
-//! balão; assim os campos da ação, que são o que se edita depois, ficam no topo do painel.
+//! Escolha do tipo de ação no inspetor: uma linha só ("App ▾", ou "Nenhuma ▾" na tecla vazia)
+//! que abre a grade de tipos num balão. O lugar principal para escolher é a Biblioteca, à
+//! esquerda; aqui os campos da ação, que são o que se edita depois, ficam no topo do painel.
 use super::action_kind::ActionKind;
 use super::action_ui::PaneCtx;
 use super::{icon_picker, theme, widgets};
@@ -23,17 +23,13 @@ const KIND_HOVER_TINT: f32 = 0.08;
 const KIND_ROW_HEIGHT: f32 = 36.0;
 const KIND_ROW_ICON: f32 = 16.0;
 
-/// Tipo da ação: a grade inteira numa tecla sem ação, a linha compacta nas outras.
+/// Tipo da ação: a linha compacta, que abre a grade num balão.
 pub(super) fn kind_picker(
     ui: &mut egui::Ui,
     cx: &PaneCtx,
     id: &'static str,
     a: &mut ButtonAction,
 ) -> bool {
-    if *a == ButtonAction::None {
-        // "Nenhuma" já é o estado atual: na grade aberta ela só ocuparia lugar.
-        return kind_grid(ui, cx, a, false);
-    }
     let kind = ActionKind::of(a);
     let label = kind.label();
     let width = ui.available_width();
@@ -61,7 +57,12 @@ pub(super) fn kind_picker(
             egui::StrokeKind::Inside,
         );
     }
-    let ink = theme::ink(cx.accent, pal);
+    // Sem ação é ausência, não conteúdo: apagada, como o "Sem nome" do cabeçalho.
+    let (ink, fg) = if kind == ActionKind::None {
+        (pal.muted, pal.muted)
+    } else {
+        (theme::ink(cx.accent, pal), pal.fg)
+    };
     let icon_at = egui::pos2(
         rect.left() + space::MD + KIND_ROW_ICON / 2.0,
         rect.center().y,
@@ -75,7 +76,7 @@ pub(super) fn kind_picker(
         egui::Align2::LEFT_CENTER,
         t(label),
         egui::FontId::proportional(text::BODY),
-        pal.fg,
+        fg,
     );
     let chevron = if open {
         "lucide:chevron-up"
@@ -108,12 +109,15 @@ pub(super) fn kind_picker(
         .close_behavior(close)
         .show(|ui| {
             ui.set_width(width - 2.0 * space::SM);
-            ui.label(widgets::hint(
-                t("Trocar o tipo apaga os campos desta ação."),
-                pal,
-            ));
-            ui.add_space(space::XS);
-            kind_grid(ui, cx, a, true)
+            // O aviso só vale quando há campos a perder.
+            if kind != ActionKind::None {
+                ui.label(widgets::hint(
+                    t("Trocar o tipo apaga os campos desta ação."),
+                    pal,
+                ));
+                ui.add_space(space::XS);
+            }
+            kind_grid(ui, cx, a)
         })
         .is_some_and(|r| r.inner);
     if changed {
@@ -123,17 +127,13 @@ pub(super) fn kind_picker(
     changed
 }
 
-/// Grade com todos os tipos; trocar o tipo recomeça com os valores padrão do novo tipo.
-/// `with_none`: inclui "Nenhuma" (no balão, é o jeito de limpar a ação).
-fn kind_grid(ui: &mut egui::Ui, cx: &PaneCtx, a: &mut ButtonAction, with_none: bool) -> bool {
+/// Grade com todos os tipos, "Nenhuma" incluída (é o jeito de limpar a ação); trocar o tipo
+/// recomeça com os valores padrão do novo tipo.
+fn kind_grid(ui: &mut egui::Ui, cx: &PaneCtx, a: &mut ButtonAction) -> bool {
     let mut changed = false;
     let gap = KIND_GAP;
     let width = (ui.available_width() - gap * (KIND_COLUMNS - 1) as f32) / KIND_COLUMNS as f32;
-    let kinds: Vec<ActionKind> = ActionKind::PICKER
-        .into_iter()
-        .filter(|k| with_none || *k != ActionKind::None)
-        .collect();
-    for row in kinds.chunks(KIND_COLUMNS) {
+    for row in ActionKind::PICKER.chunks(KIND_COLUMNS) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
             for &kind in row {

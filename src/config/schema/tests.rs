@@ -592,3 +592,43 @@ fn plays_sound_bank_looks_inside_steps_and_gestures() {
     }
     .plays_sound_bank());
 }
+
+#[test]
+fn removing_an_earlier_page_keeps_the_open_one() {
+    let mut cfg = AppConfig::default();
+    cfg.profiles[0].add_page("B");
+    cfg.profiles[0].add_page("C");
+    cfg.profiles[0].active_page = 1;
+    assert!(cfg.profiles[0].remove_page(0));
+    assert_eq!(cfg.page().name, "B");
+}
+
+#[test]
+fn moving_a_page_skips_folders_and_the_last_real_page_stays() {
+    let mut cfg = AppConfig::default();
+    let p = &mut cfg.profiles[0];
+    let first = p.pages[0].id;
+    p.add_folder("F", first, "Voltar");
+    assert!(!p.can_remove_page(0), "sobraria só a pasta");
+    assert!(p.can_remove_page(1));
+    assert_eq!(p.page_neighbor(0, 1), None);
+    p.add_page("C");
+    assert_eq!(p.move_page(0, 1), Some(2));
+    assert_eq!(p.page_neighbor(1, 1), None, "pasta não é aba");
+}
+
+#[test]
+fn copies_get_their_own_ids_and_open() {
+    let mut cfg = AppConfig::default();
+    cfg.profiles[0].auto_app = Some("obs".into());
+    cfg.profiles[0].add_page("B");
+    cfg.profiles[0].duplicate_page(0, "A2");
+    let p = &cfg.profiles[0];
+    assert_eq!((p.active_page, p.pages[1].name.as_str()), (1, "A2"));
+    let ids: std::collections::HashSet<u64> = p.pages.iter().map(|p| p.id).collect();
+    assert_eq!(ids.len(), 3);
+    cfg.duplicate_profile(0, "P2");
+    assert_eq!(cfg.active_profile, 1);
+    assert_ne!(cfg.profiles[0].id, cfg.profiles[1].id);
+    assert_eq!(cfg.profiles[1].auto_app, None);
+}

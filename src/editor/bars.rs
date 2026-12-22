@@ -1,5 +1,5 @@
 //! Barra do topo do editor (marca, perfil, estado, desfazer/refazer, menus) e abas de página.
-use super::{settings, theme, widgets, App};
+use super::{theme, widgets, App};
 use crate::editor::theme::Palette;
 use crate::editor::tokens::text::TITLE;
 use crate::platform::shell;
@@ -12,6 +12,7 @@ const WORDMARK_GAP: f32 = 8.0;
 const TOP_SEPARATOR_HEIGHT: f32 = 18.0;
 const PROFILE_ICON: f32 = 14.0;
 const MANAGE_MENU_WIDTH: f32 = 260.0;
+const PAGE_MENU_WIDTH: f32 = 220.0;
 
 /// Página em renomeação direto na barra (duplo clique ou "Renomear" no menu de contexto).
 pub(crate) struct Rename {
@@ -94,7 +95,6 @@ impl App {
                         ui.painter().rect_filled(sep, 0.0, pal.line);
                         ui.add_space(WORDMARK_GAP);
                         widgets::icon(ui, "user", PROFILE_ICON, pal.muted);
-                        ui.label(RichText::new(t("Perfil")).color(pal.muted));
                     }
                     self.profile_combo(ui, g, pal);
                     // Gerenciar fica junto do perfil, que é o que ele gerencia.
@@ -132,7 +132,7 @@ impl App {
     }
 
     /// Um selo só responde "o aparelho mostra o que estou vendo?": junta o serviço, o cabo e a
-    /// gravação (que é automática: "salvo" só seria ruído). Ao clicar, reconectar e os logs.
+    /// gravação (que é automática: "salvo" só seria ruído). Ao clicar, reconectar.
     fn sync_chip(&mut self, ui: &mut egui::Ui, g: &runtime::Shared, pal: &Palette) {
         let (label, color) = if !g.service_running {
             ("Serviço parado", pal.bad)
@@ -199,18 +199,6 @@ impl App {
                 {
                     let _ = shell::send("reconnect");
                 }
-                let logs = widgets::menu_entry(
-                    ui,
-                    Some("folder-open"),
-                    "Abrir pasta de logs",
-                    "",
-                    true,
-                    false,
-                    pal,
-                );
-                if logs.clicked() {
-                    settings::open_log_folder();
-                }
             });
     }
 
@@ -273,8 +261,15 @@ impl App {
                     self.rename = Some(Rename::new(i, &plain));
                 }
                 resp.on_hover_text(t("Duplo clique renomeia · clique direito abre o menu"))
-                    .context_menu(|ui| self.page_menu(ui, g, prof, i, &name, pal));
+                    .context_menu(|ui| self.page_menu(ui, g, prof, i, pal));
             }
+            // O mesmo menu do clique direito, à vista e ao alcance do teclado.
+            let more = widgets::icon_button(ui, "more", "Opções da página", true, pal);
+            egui::Popup::menu(&more).show(|ui| {
+                ui.set_min_width(PAGE_MENU_WIDTH);
+                let active = g.cfg.profiles[prof].active_page;
+                self.page_menu(ui, g, prof, active, pal);
+            });
             let add = widgets::icon_button(ui, "plus", "Nova página", true, pal);
             if add.clicked() {
                 g.cfg.profiles[prof].add_page(&tf("Página {}", &[&(pages + 1)]));
@@ -315,52 +310,68 @@ impl App {
         }
     }
 
-    /// Mover e excluir a página `index`; compartilhado pelo menu de contexto e pelo "Perfil e página".
-    fn page_actions(
-        &mut self,
-        ui: &mut egui::Ui,
-        g: &mut runtime::Shared,
-        prof: usize,
-        index: usize,
-        pal: &Palette,
-    ) {
-        for (icon, label, delta) in [
-            ("arrow-left", "Mover para a esquerda", -1),
-            ("arrow-right", "Mover para a direita", 1),
-        ] {
-            if widgets::menu_entry(ui, Some(icon), label, "", true, false, pal).clicked() {
-                if g.cfg.profiles[prof].move_page(index, delta).is_some() {
-                    self.touch_nav();
-                }
-                ui.close();
-            }
-        }
-        let delete = widgets::menu_entry(ui, Some("trash"), "Excluir página", "", true, true, pal);
-        if delete.clicked() {
-            if g.cfg.profiles[prof].remove_page(index) {
-                self.selected = 0;
-                self.touch_nav();
-                self.toasts.push(t("Página excluída"), Some("Desfazer"));
-            }
-            ui.close();
-        }
-    }
-
+    /// Renomear, duplicar, organizar cores, mover e excluir a página `index`: menu do "⋯" e do
+    /// clique direito. O que não teria efeito (mover a da ponta, excluir a única) aparece desligado.
     fn page_menu(
         &mut self,
         ui: &mut egui::Ui,
         g: &mut runtime::Shared,
         prof: usize,
         index: usize,
-        name: &str,
         pal: &Palette,
     ) {
-        let rename = widgets::menu_entry(ui, Some("pencil"), "Renomear", "", true, false, pal);
-        if rename.clicked() {
-            self.rename = Some(Rename::new(index, name));
+        let profile = &mut g.cfg.profiles[prof];
+        let name = display_name(&profile.pages[index].name);
+        if widgets::menu_entry(ui, Some("pencil"), "Renomear", "", true, false, pal).clicked() {
+            self.rename = Some(Rename::new(index, &name));
             ui.close();
         }
-        self.page_actions(ui, g, prof, index, pal);
+        if widgets::menu_entry(ui, Some("copy"), "Duplicar página", "", true, false, pal).clicked()
+        {
+            profile.duplicate_page(index, &tf("{} (cópia)", &[&name]));
+            self.selected = 0;
+            self.touch_nav();
+            ui.close();
+            return;
+        }
+        // Age na página ativa: no clique direito de outra aba não apareceria a página certa.
+        let active = profile.active_page == index;
+        if active
+            && widgets::menu_entry(
+                ui,
+                Some("wand-sparkles"),
+                "Organizar cores",
+                "",
+                true,
+                false,
+                pal,
+            )
+            .clicked()
+        {
+            self.beautify_page(g);
+            ui.close();
+            return;
+        }
+        for (icon, label, delta) in [
+            ("arrow-left", "Mover para a esquerda", -1),
+            ("arrow-right", "Mover para a direita", 1),
+        ] {
+            let can = profile.page_neighbor(index, delta).is_some();
+            if widgets::menu_entry(ui, Some(icon), label, "", can, false, pal).clicked() && can {
+                profile.move_page(index, delta);
+                self.touch_nav();
+                ui.close();
+                return;
+            }
+        }
+        let can = profile.can_remove_page(index);
+        let delete = widgets::menu_entry(ui, Some("trash"), "Excluir página", "", can, true, pal);
+        if delete.clicked() && profile.remove_page(index) {
+            self.selected = 0;
+            self.touch_nav();
+            self.toasts.push(t("Página excluída"), Some("Desfazer"));
+            ui.close();
+        }
     }
 
     pub(crate) fn manage_menu(
@@ -374,14 +385,6 @@ impl App {
         egui::Popup::menu(&open).show(|ui| {
             ui.set_min_width(MANAGE_MENU_WIDTH);
             let prof = g.cfg.active_profile;
-            let index = g.cfg.profiles[prof].active_page;
-            let page_label = ui.label(t("Nome da página")).id;
-            let page_name = &mut g.cfg.profiles[prof].pages[index].name;
-            if menu_field(ui, page_name, page_label, pal).changed() {
-                self.touch();
-            }
-            self.page_actions(ui, g, prof, index, pal);
-            ui.separator();
             self.profile_items(ui, g, prof, pal);
         });
     }
@@ -406,8 +409,18 @@ impl App {
             self.touch();
             ui.close();
         }
+        if widgets::menu_entry(ui, Some("copy"), "Duplicar perfil", "", true, false, pal).clicked()
+        {
+            let name = display_name(&g.cfg.profiles[prof].name);
+            g.cfg.duplicate_profile(prof, &tf("{} (cópia)", &[&name]));
+            self.selected = 0;
+            self.touch_nav();
+            ui.close();
+            return;
+        }
         self.profile_file_items(ui, g, prof, pal);
-        let delete = widgets::menu_entry(ui, Some("trash"), "Excluir perfil", "", true, true, pal);
+        let can = g.cfg.profiles.len() > 1;
+        let delete = widgets::menu_entry(ui, Some("trash"), "Excluir perfil", "", can, true, pal);
         if delete.clicked() {
             if g.cfg.remove_profile(prof) {
                 self.selected = 0;

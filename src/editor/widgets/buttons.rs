@@ -430,8 +430,3 @@ pub fn brand_mark(ui: &mut Ui, accent: Color32) -> Response {
     ui_icon(p, rect.center(), BRAND_GLYPH, "keyboard", ink);
     resp
 }
-
-/// Botão secundário: contorno na cor de controle, texto na cor normal.
-pub fn secondary_button(ui: &mut Ui, text: &str, pal: &Palette) -> Response {
-    button(ui, None, text, ButtonKind::Secondary, true, 0.0, pal)
-}

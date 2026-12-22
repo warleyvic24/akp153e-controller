@@ -21,6 +21,7 @@ fn two_page_state(action: ButtonAction, long: Option<ButtonAction>) -> Shared {
         icon_px: 85,
         drops: Default::default(),
         recent_drops: 0,
+        absence: Default::default(),
         mixer: None,
         recent_apps: Vec::new(),
         obs: crate::obs::ObsState::default(),

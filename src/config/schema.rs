@@ -416,86 +416,6 @@ fn reset_targets(b: &mut ButtonConfig, hit: impl Fn(&ButtonAction) -> bool) {
     }
 }
 
-impl Profile {
-    /// Remove a página; recusa se for a última. Ações que apontavam para ela são desativadas.
-    pub fn remove_page(&mut self, index: usize) -> bool {
-        if self.pages.len() <= 1 || index >= self.pages.len() {
-            return false;
-        }
-        let id = self.pages.remove(index).id;
-        for b in self.pages.iter_mut().flat_map(|p| p.buttons.iter_mut()) {
-            reset_targets(
-                b,
-                |a| matches!(a, ButtonAction::SwitchPage { page } if *page == id),
-            );
-        }
-        self.active_page = self.active_page.min(self.pages.len() - 1);
-        true
-    }
-
-    /// Troca a página de lugar com a vizinha (`delta` = -1 ou 1); devolve a nova posição.
-    pub fn move_page(&mut self, index: usize, delta: isize) -> Option<usize> {
-        let to = index
-            .checked_add_signed(delta)
-            .filter(|&t| t < self.pages.len() && index < self.pages.len())?;
-        self.pages.swap(index, to);
-        if self.active_page == index {
-            self.active_page = to
-        } else if self.active_page == to {
-            self.active_page = index
-        }
-        Some(to)
-    }
-
-    pub fn page_index(&self, id: u64) -> Option<usize> {
-        self.pages.iter().position(|p| p.id == id)
-    }
-
-    pub fn add_page(&mut self, name: &str) {
-        let page = self.new_page(name);
-        self.pages.push(page);
-    }
-
-    /// Página vazia com o próximo id livre deste perfil (ainda fora da lista).
-    fn new_page(&self, name: &str) -> Page {
-        let mut page = Page::new(name, 3, 5);
-        page.id = self.pages.iter().map(|p| p.id).max().unwrap_or(0) + 1;
-        page
-    }
-
-    /// Cria uma pasta que volta para a página `parent` e devolve o id dela. A tecla "Voltar" já
-    /// nasce no primeiro lugar (o canto de cima, à esquerda, como no app da Elgato); é um botão
-    /// comum, então dá para mudar de lugar ou de cara.
-    pub fn add_folder(&mut self, name: &str, parent: u64, back_label: &str) -> u64 {
-        let mut folder = self.new_page(name);
-        folder.folder = true;
-        if let Some(back) = folder.buttons.first_mut() {
-            back.action = ButtonAction::SwitchPage { page: parent };
-            back.appearance.text = back_label.into();
-            back.appearance.icon = Some(BACK_ICON.into());
-        }
-        let id = folder.id;
-        self.pages.push(folder);
-        id
-    }
-
-    /// Próxima (ou anterior) página que não é pasta, em volta; a atual se não houver outra.
-    pub fn step_page(&self, forward: bool) -> usize {
-        let count = self.pages.len();
-        let current = self.active_page.min(count.saturating_sub(1));
-        (1..count)
-            .map(|step| {
-                if forward {
-                    (current + step) % count
-                } else {
-                    (current + count - step) % count
-                }
-            })
-            .find(|&i| !self.pages[i].folder)
-            .unwrap_or(current)
-    }
-}
-
 /// Dá um id novo (maior que todos) a cada item que ainda não tem.
 fn assign_ids<'a>(ids: impl Iterator<Item = &'a mut u64>) {
     let mut all: Vec<&mut u64> = ids.collect();
@@ -734,8 +654,25 @@ impl AppConfig {
         true
     }
 
+    fn next_profile_id(&self) -> u64 {
+        self.profiles.iter().map(|p| p.id).max().unwrap_or(0) + 1
+    }
+
+    /// Cópia do perfil no fim da lista, já aberta. Sem a troca automática: dois perfis com a mesma
+    /// regra disputariam o mesmo app.
+    pub fn duplicate_profile(&mut self, index: usize, name: &str) {
+        let Some(mut copy) = self.profiles.get(index).cloned() else {
+            return;
+        };
+        copy.id = self.next_profile_id();
+        copy.name = name.into();
+        copy.auto_app = None;
+        self.profiles.push(copy);
+        self.active_profile = self.profiles.len() - 1;
+    }
+
     pub fn add_profile(&mut self, name: &str) {
-        let id = self.profiles.iter().map(|p| p.id).max().unwrap_or(0) + 1;
+        let id = self.next_profile_id();
         let mut page = Page::new("Page 1", 3, 5);
         page.id = 1;
         self.profiles.push(Profile {
@@ -784,6 +721,7 @@ impl AppConfig {
 
 mod action;
 mod migrate;
+mod pages;
 #[cfg(test)]
 mod tests;
 mod walk;

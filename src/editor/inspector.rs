@@ -467,7 +467,7 @@ impl App {
                     return;
                 };
                 // Primeiro qual tecla é e o que faz; depois o que dá para fazer com ela.
-                self.key_header(ui, ctx, b, sel, (icon_px, &targets), pal, accent);
+                self.key_header(ui, b, sel, icon_px, pal, accent);
                 if let Some(problem) = checks::button_problem(b, &targets) {
                     let ink = theme::ensure_contrast(pal.bad, pal.panel, tokens::TEXT_MIN_CONTRAST);
                     let msg = RichText::new(format!("! {}", t(problem)))
@@ -529,18 +529,17 @@ impl App {
         );
     }
 
-    /// Miniatura da tecla, número, nome e o resumo da ação; a dica quando ainda está vazia.
-    #[allow(clippy::too_many_arguments)]
+    /// Miniatura da tecla, número e nome. O que a ação faz fica no campo logo abaixo, não aqui.
     fn key_header(
         &mut self,
         ui: &mut egui::Ui,
-        ctx: &egui::Context,
         b: &ButtonConfig,
         sel: usize,
-        (icon_px, targets): (u32, &Targets),
+        icon_px: u32,
         pal: &Palette,
         accent: Color32,
     ) {
+        let ctx = &ui.ctx().clone();
         ui.horizontal(|ui| {
             let (rect, _) = ui.allocate_exact_size(vec2(PREVIEW_KEY, PREVIEW_KEY), Sense::hover());
             let live = crate::obs::shown(b, &self.obs_live.state);
@@ -558,22 +557,8 @@ impl App {
                     Some(name) => ui.label(RichText::new(name).font(title)),
                     None => ui.label(RichText::new(t("Sem nome")).font(title).color(pal.muted)),
                 };
-                if let Some(summary) = summary::action_summary(&b.action, targets) {
-                    ui.label(
-                        RichText::new(summary)
-                            .size(tokens::text::CAPTION)
-                            .color(pal.muted),
-                    );
-                }
             });
         });
-        if is_blank(b) {
-            let hint = t("Escolha uma ação em Ações ou dê um nome em Aparência.");
-            let hint = RichText::new(hint)
-                .size(tokens::text::CAPTION)
-                .color(pal.muted);
-            ui.label(hint);
-        }
     }
 
     fn tab_bar(&mut self, ui: &mut egui::Ui, pal: &Palette) {

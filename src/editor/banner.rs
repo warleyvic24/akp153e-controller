@@ -5,6 +5,7 @@ use super::{tokens, widgets};
 use crate::platform::shell;
 use crate::service::runtime;
 use crate::strings::{t, tf};
+use crate::usb::Absence;
 use eframe::egui::{self, CornerRadius, Frame, Margin, RichText, Stroke};
 
 const BANNER_TINT: f32 = 0.10;
@@ -36,6 +37,17 @@ pub(super) fn warning(g: &runtime::Shared) -> Option<Warning> {
         });
     }
     let button = (!g.connected).then_some(("refresh-cw", "Reconectar", reconnect as fn()));
+    // Sem conexão por um motivo conhecido: dizer o que fazer vale mais que a contagem de quedas.
+    if !g.connected {
+        if let Some((title, body)) = absence_text(g.absence) {
+            return Some(Warning {
+                icon: "unplug",
+                title,
+                body: t(body).into(),
+                button,
+            });
+        }
+    }
     if g.unstable() {
         return Some(Warning {
             icon: "unplug",
@@ -53,6 +65,23 @@ pub(super) fn warning(g: &runtime::Shared) -> Option<Warning> {
         body: t("Suas alterações ficam salvas e vão ao aparelho ao reconectar.").into(),
         button,
     })
+}
+
+/// Título e texto para um motivo de ausência que pede ação; `None` se for só o cabo fora.
+fn absence_text(absence: Absence) -> Option<(&'static str, &'static str)> {
+    match absence {
+        Absence::Unplugged => None,
+        Absence::NoHid => Some((
+            "O aparelho não respondeu ao USB.",
+            "O sistema o vê, mas não conseguiu ativá-lo. Tire e ponha o cabo; se voltar a \
+             acontecer, ligue direto no computador, em outra porta e com outro cabo.",
+        )),
+        Absence::OpenFailed => Some((
+            "O aparelho não abriu.",
+            "Ele foi encontrado, mas sem acesso: falta permissão (no Linux, a regra udev do \
+             docs/LINUX.md) ou outro programa o está usando, como o app do fabricante.",
+        )),
+    }
 }
 
 /// Desenha o aviso com a largura do aparelho.

@@ -224,6 +224,7 @@ fn dispatch(request: ControlRequest, ports: &Ports) -> ControlResponse {
                 connected: sh.connected,
                 icon_px: sh.icon_px,
                 drops: sh.drops.recent(Instant::now()),
+                absence: sh.absence,
             }
         }
         ControlRequest::Health => {
@@ -436,6 +437,36 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(runtime::lock(&state).drops.recent(Instant::now()), 3);
+    }
+
+    /// O motivo visto pela thread USB chega à resposta do `status`.
+    #[tokio::test]
+    async fn status_tells_why_the_device_is_absent() {
+        let state = runtime::new_state(crate::config::schema::AppConfig::default(), 100);
+        let (events, rx) = std::sync::mpsc::channel();
+        let (tx, _frames) = std::sync::mpsc::channel();
+        let exec = crate::engine::actions::Executor::new(tokio::runtime::Handle::current());
+        runtime::spawn(state.clone(), tx, rx, exec);
+        events
+            .send(crate::usb::UsbEvent::Absent(crate::usb::Absence::NoHid))
+            .unwrap();
+        events.send(crate::usb::UsbEvent::Status(false)).unwrap();
+        drop(events);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while std::sync::Arc::strong_count(&state) > 1 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let (usb, _) = std::sync::mpsc::channel();
+        let (obs, _) = std::sync::mpsc::channel();
+        let ports = Ports {
+            state: &state,
+            usb: &usb,
+            obs: &obs,
+        };
+        let reply = ResponseEnvelope::new(dispatch(ControlRequest::Status, &ports)).to_json();
+        let json: Value = serde_json::from_str(&reply).unwrap();
+        assert_eq!(json["connected"], false);
+        assert_eq!(json["absence"], "no-hid");
     }
 
     #[test]

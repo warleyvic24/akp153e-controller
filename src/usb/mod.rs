@@ -3,11 +3,13 @@
 //! imagem, ordem das teclas, tela lateral) vem do arquivo do aparelho (`crate::device`).
 use crate::device::DeviceModel;
 use crate::error::UsbError;
+mod absence;
 mod driver;
+pub use absence::Absence;
 use driver::{Driver, DriverResult};
 use hidapi::{HidApi, HidDevice, HidError};
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 /// Lado da imagem até o aparelho dizer o dele (`UsbEvent::Info`).
@@ -20,6 +22,8 @@ const READ_TIMEOUT_MS: i32 = 50;
 const KEEPALIVE: Duration = Duration::from_secs(10);
 /// Espera antes da segunda tentativa de abrir o aparelho; dobra a cada falha.
 const FIRST_BACKOFF: Duration = Duration::from_millis(500);
+/// Maior espera entre tentativas de abrir o aparelho.
+const MAX_BACKOFF: Duration = Duration::from_secs(8);
 pub const DEFAULT_BRIGHTNESS: u8 = 100;
 pub const MAX_BRIGHTNESS: u8 = 100;
 /// Brilho a usar na próxima (re)inicialização do aparelho; o editor o muda pela config (`reload`).
@@ -85,6 +89,8 @@ pub enum UsbEvent {
     Status(bool),
     /// A conexão caiu sozinha (cabo, porta ou aparelho); vem antes do `Status(false)`.
     Dropped,
+    /// Sem conexão, e por quê; vem antes do `Status(false)` e de novo sempre que o motivo muda.
+    Absent(Absence),
     Info {
         icon_px: u32,
     },
@@ -334,10 +340,36 @@ fn hid_api(slot: &mut Option<HidApi>) -> Result<&mut HidApi, UsbError> {
     Ok(slot.insert(api))
 }
 
+/// Espera `backoff` antes da próxima tentativa de abrir o aparelho. Um `Reconnect` encerra a espera
+/// na hora (`true`): quem clicou em "Reconectar" não deve esperar até 8 s sem resposta. Os demais
+/// comandos são descartados, pois sem aparelho não há onde desenhar; a conexão nova redesenha tudo.
+fn wait_for_retry(rx: &Receiver<UsbCmd>, backoff: Duration) -> bool {
+    let deadline = Instant::now() + backoff;
+    loop {
+        let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+            return false;
+        };
+        match rx.recv_timeout(left) {
+            Ok(UsbCmd::Reconnect) => return true,
+            Ok(_) => {}
+            Err(RecvTimeoutError::Timeout) => return false,
+            // Serviço encerrando: sem quem mande comandos, só resta esperar o tempo normal.
+            Err(RecvTimeoutError::Disconnected) => {
+                std::thread::sleep(left);
+                return false;
+            }
+        }
+    }
+}
+
 pub fn spawn(tx: Sender<UsbEvent>, rx: Receiver<UsbCmd>) {
     crate::telemetry::spawn_tracked("usb-poller", move || {
         let mut api: Option<HidApi> = None;
         let mut backoff = FIRST_BACKOFF;
+        // Motivo já avisado ao serviço e ao log; `None` logo após uma conexão (ou no início).
+        let mut absent: Option<Absence> = None;
+        // A tentativa atual foi pedida pelo usuário ("Reconectar"): o resultado vai ao log.
+        let mut asked = false;
         loop {
             crate::telemetry::health::beat();
             // Se o HidApi não subir (ou o aparelho não estiver), tenta de novo com espera crescente.
@@ -345,20 +377,35 @@ pub fn spawn(tx: Sender<UsbEvent>, rx: Receiver<UsbCmd>) {
             let (dev, profile) = match opened {
                 Ok(d) => d,
                 Err(e) => {
-                    // Aparelho ausente é o estado normal de espera. Outra falha (ex.: sem permissão)
-                    // vai ao log uma vez, e não a cada nova tentativa.
-                    if !matches!(e, UsbError::NotFound) && backoff == FIRST_BACKOFF {
-                        tracing::warn!(error = %e, "aparelho encontrado, mas não abriu");
+                    let why = Absence::of(&e, absence::known_device_on_usb());
+                    if absent != Some(why) {
+                        // Ausente é o estado normal de espera; o resto é falha a corrigir.
+                        if why == Absence::Unplugged {
+                            tracing::info!("{}", why.log_line());
+                        } else {
+                            tracing::warn!(error = %e, "{}", why.log_line());
+                        }
+                        let _ = tx.send(UsbEvent::Absent(why));
+                        let _ = tx.send(UsbEvent::Status(false));
+                        absent = Some(why);
+                    } else if asked {
+                        tracing::info!(
+                            motivo = why.name(),
+                            "reconexão pedida: continua sem aparelho"
+                        );
                     }
                     tracing::debug!(error = %e, backoff_ms = backoff.as_millis() as u64, "sem dispositivo");
-                    let _ = tx.send(UsbEvent::Status(false));
-                    std::thread::sleep(backoff);
-                    backoff = (backoff * 2).min(Duration::from_secs(8));
-                    while rx.try_recv().is_ok() {}
+                    asked = wait_for_retry(&rx, backoff);
+                    backoff = if asked {
+                        FIRST_BACKOFF
+                    } else {
+                        (backoff * 2).min(MAX_BACKOFF)
+                    };
                     continue;
                 }
             };
             backoff = FIRST_BACKOFF;
+            asked = false;
             let span = tracing::info_span!(
                 "usb_connection",
                 model = profile.model.id,
@@ -385,7 +432,9 @@ pub fn spawn(tx: Sender<UsbEvent>, rx: Receiver<UsbCmd>) {
                     let _ = tx.send(UsbEvent::Dropped);
                 }
             }
-            let _ = tx.send(UsbEvent::Status(false));
+            // Sem `Status(false)` aqui: se a próxima tentativa falhar, o ramo de falha o manda com o
+            // motivo (mesmo que seja o de antes); se der certo, o `Status(true)` redesenha tudo.
+            absent = None;
         }
     });
 }
@@ -588,7 +637,10 @@ fn run_probe(say: &mut dyn FnMut(String)) {
     }
     let (dev, profile) = match open(&mut api) {
         Ok(d) => d,
-        Err(e) => return say(format!("open falhou: {e}")),
+        Err(e) => {
+            let why = Absence::of(&e, absence::known_device_on_usb());
+            return say(format!("open falhou: {e} ({})", why.log_line()));
+        }
     };
     say(format!("aberto; perfil {profile:?}. Imagem de teste no botão 0 e escuta por 20 s (aperte e solte botões)..."));
     let mut cfg = crate::config::schema::ButtonConfig::blank();

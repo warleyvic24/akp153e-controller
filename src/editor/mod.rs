@@ -205,7 +205,7 @@ impl App {
             return;
         };
         self.memory.used(p.label);
-        let mut action = p.resolved_action(&g.cfg);
+        let mut action = p.action.clone();
         if p.creates_folder() {
             let prof = &mut g.cfg.profiles[g.cfg.active_profile];
             let parent = prof.pages[prof.active_page].id;
@@ -241,6 +241,11 @@ impl App {
         b.appearance.icon = Some(p.icon.to_string());
         b.appearance.icon_path = None;
         b.appearance.background = BLANK_BACKGROUND;
+        // Falta escolher algo (o atalho, a página, o endereço...): abre a aba onde se escolhe.
+        let targets = action_ui::Targets::from(&g.cfg);
+        if checks::action_problem(&p.action, &targets).is_some() {
+            self.tab = inspector::TAB_ACTION;
+        }
         self.touch();
         self.warn_replaced(replaced, button);
     }

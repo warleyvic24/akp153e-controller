@@ -3,7 +3,8 @@
 pkgname=keyforge
 # A versão vem do Cargo.toml, para as duas nunca divergirem.
 pkgver=$(sed -n 's/^version = "\(.*\)"/\1/p' "$startdir/../../Cargo.toml" | head -n 1)
-pkgrel=1
+# Sobe quando o pacote muda sem mudar a versão do Cargo.toml; volta a 1 a cada versão nova.
+pkgrel=2
 pkgdesc="Keyforge: software livre para stream controllers (AJAZZ AKP153E e outros)"
 # O pacote antigo tinha outro nome: este o substitui (binário, atalho e regra udev).
 replaces=('akp153e')

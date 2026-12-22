@@ -4,7 +4,8 @@ use super::*;
 const KEY_RADIUS: f32 = radius::KEY;
 const KEY_NUMBER_ALPHA: u8 = 130; // 4,5:1 sobre o preto da tecla
 const KEY_NUMBER_MIN_WIDTH: f32 = 56.0;
-const KEY_NUMBER_OFFSET: egui::Vec2 = egui::Vec2::new(7.0, 5.0);
+// Dentro do canto HUD (5 px da borda), sem encostar nele.
+const KEY_NUMBER_OFFSET: egui::Vec2 = egui::Vec2::new(9.0, 8.0);
 const KEY_NUMBER_PLATE_PAD: f32 = 3.0;
 const KEY_NUMBER_PLATE_ALPHA: u8 = 190;
 const KEY_SELECTED_STROKE: f32 = 2.5;
@@ -15,11 +16,9 @@ const EMPTY_RIM_ALPHA: u8 = 14;
 const EMPTY_CORNERS_HOT: f32 = 0.9;
 /// Brilho do "+" de uma tecla vazia em repouso (contraste ainda acima de 3:1 sobre o preto).
 pub(crate) const EMPTY_PLUS_IDLE: f32 = 0.55;
-const EMPTY_HINT_OFFSET: f32 = 20.0;
 const SHINE_ALPHA: u8 = 5; // pré-multiplicado: soma poucos níveis de cor (from_white_alpha clareia demais)
 const MIN_LABEL_WIDTH: f32 = 60.0;
 const HUD_CORNER: f32 = 8.0;
-const EMPTY_HINT_MIN_WIDTH: f32 = 96.0; // a dica em 12 px não cabe em teclas menores
 const GLOW_LAYERS: [(f32, f32, f32); 3] = [(7.0, 5.0, 0.10), (4.5, 3.5, 0.22), (2.0, 2.0, 0.40)];
 
 /// O que uma tecla do aparelho mostra (fundo, ícone vetorial e rótulo).
@@ -94,9 +93,9 @@ pub fn paint_key(
     } else {
         paint_plain_key(p, rect, k, hot);
     }
-    // Numa tecla configurada o número cobriria o desenho: só aparece ao apontar, sobre uma
-    // plaqueta escura (o inspetor já diz o número da selecionada).
-    let number = k.number.filter(|_| k.off || hovered);
+    // O número só aparece ao apontar (e na vazia selecionada): em repouso seria ruído. Numa tecla
+    // configurada ele cobriria o desenho, então vai sobre uma plaqueta escura.
+    let number = k.number.filter(|_| hovered || (k.off && selected));
     if let Some(number) = number.filter(|_| rect.width() >= KEY_NUMBER_MIN_WIDTH) {
         let font = FontId::monospace(text::CAPTION);
         let galley = p.layout_no_wrap(
@@ -170,15 +169,6 @@ fn paint_empty_key(
     let plus = blend(idle, accent, lit);
     let plus_font = FontId::monospace(text::DISPLAY);
     p.text(rect.center(), Align2::CENTER_CENTER, "+", plus_font, plus);
-    if sel >= 1.0 && rect.width() >= EMPTY_HINT_MIN_WIDTH {
-        p.text(
-            rect.center() + vec2(0.0, EMPTY_HINT_OFFSET),
-            Align2::CENTER_CENTER,
-            crate::strings::t("Arraste uma ação"),
-            FontId::proportional(text::CAPTION),
-            pal.device_fg,
-        );
-    }
 }
 
 /// Tecla com a imagem exata que vai ao aparelho (renderizada em textura).

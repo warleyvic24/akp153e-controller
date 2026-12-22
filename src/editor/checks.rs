@@ -22,6 +22,11 @@ pub(crate) fn button_problem(b: &ButtonConfig, targets: &Targets) -> Option<&'st
         Some(double) => action_problem(double, targets),
         None => None,
     })
+    .or_else(|| match &b.toggled_action {
+        Some(ButtonAction::None) => Some("Escolha a ação do segundo toque, ou desative-a"),
+        Some(second) => action_problem(second, targets),
+        None => None,
+    })
 }
 
 /// Problema de uma ação. "Nenhuma" não é problema: a tecla só não faz nada.
@@ -66,6 +71,12 @@ pub(crate) fn action_problem(a: &ButtonAction, targets: &Targets) -> Option<&'st
         ButtonAction::SwitchProfile { profile } if !targets.has_profile(*profile) => {
             Some("Escolha o perfil de destino")
         }
+        ButtonAction::MultiAction { steps } if steps.is_empty() => {
+            Some("Adicione ao menos um passo à multi-ação")
+        }
+        ButtonAction::MultiAction { steps } => {
+            steps.iter().find_map(|step| action_problem(step, targets))
+        }
         _ => None,
     }
 }
@@ -83,6 +94,27 @@ mod tests {
         ButtonAction::Hotkey {
             keys: keys.iter().map(|k| k.to_string()).collect(),
         }
+    }
+
+    #[test]
+    fn a_multi_action_reports_no_steps_and_a_broken_step() {
+        let t = targets();
+        let multi = |steps| ButtonAction::MultiAction { steps };
+        assert!(action_problem(&multi(vec![]), &t).is_some());
+        assert!(action_problem(&multi(vec![hotkey(&["ctrl", "c"]), hotkey(&[])]), &t).is_some());
+        assert_eq!(
+            action_problem(&multi(vec![hotkey(&["ctrl", "c"])]), &t),
+            None
+        );
+    }
+
+    #[test]
+    fn a_second_touch_without_an_action_is_reported() {
+        let mut b = ButtonConfig::blank();
+        b.action = hotkey(&["ctrl", "c"]);
+        assert_eq!(button_problem(&b, &targets()), None);
+        b.toggled_action = Some(ButtonAction::None);
+        assert!(button_problem(&b, &targets()).is_some());
     }
 
     fn webhook(url: &str) -> ButtonAction {

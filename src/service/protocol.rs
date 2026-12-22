@@ -71,12 +71,15 @@ pub(super) enum ControlResponse {
     ObsInfo(Value),
     /// Apps recentes, separados por tabulação.
     Apps { apps: String },
-    /// Aparelho conectado, tamanho do ícone em px e quedas do USB nos últimos minutos.
+    /// Aparelho conectado, tamanho do ícone em px, quedas do USB nos últimos minutos e, sem
+    /// conexão, o motivo.
     Status {
         connected: bool,
         icon_px: u32,
         #[serde(default)]
         drops: u32,
+        #[serde(default)]
+        absence: crate::usb::Absence,
     },
     /// Resultado do pedido de autoteste (`ok` = iniciou).
     Selftest { ok: bool, message: String },
@@ -400,6 +403,7 @@ mod tests {
                 connected: true,
                 icon_px: 96,
                 drops: 0,
+                absence: crate::usb::Absence::NoHid,
             },
             ControlResponse::Selftest {
                 ok: true,
@@ -474,5 +478,22 @@ mod tests {
         assert_eq!(http_route("POST /health HTTP/1.1"), None);
         assert_eq!(http_route("status"), None);
         assert_eq!(http_route("brightness 40"), None);
+    }
+
+    /// Um serviço antigo não manda o motivo da ausência: o editor lê "desconectado", sem motivo.
+    #[test]
+    fn a_status_without_absence_is_unplugged() {
+        let old: ControlResponse =
+            serde_json::from_str(r#"{"resp":"status","connected":false,"icon_px":100,"drops":2}"#)
+                .unwrap();
+        assert_eq!(
+            old,
+            ControlResponse::Status {
+                connected: false,
+                icon_px: 100,
+                drops: 2,
+                absence: crate::usb::Absence::Unplugged,
+            }
+        );
     }
 }

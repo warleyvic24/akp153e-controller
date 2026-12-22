@@ -53,6 +53,7 @@ fn harness(under: Under) -> Harness<'static, Under> {
                 u.app.inspector(ui, g, &pal, accent, panels.inspector_width);
                 u.app.stage(ui, g, &pal, accent);
                 u.app.import_window(ui.ctx(), g);
+                u.app.settings_window(ui.ctx(), g, &pal);
             },
             under,
         )
@@ -90,16 +91,20 @@ fn the_kind_row_opens_the_grid_and_a_new_type_replaces_the_action() {
 }
 
 #[test]
-fn an_empty_key_shows_the_open_grid_without_none() {
+fn an_empty_key_shows_the_compact_row_not_the_open_grid() {
     let mut u = under_test();
     u.app.selected = 0;
     let mut h = harness(u);
     h.run();
+    // A grade só abre no balão: fechado, nenhum bloco de tipo à vista no inspetor.
     assert!(h.query_by_label("Nenhuma").is_none());
-    // "Relógio" também está na biblioteca, à esquerda: o da grade é o do inspetor, à direita.
+    assert!(h.query_by_label("Pág. +").is_none());
+    h.get_by_label_contains("Tipo de ação: Nenhuma").click();
+    h.run();
+    // "Relógio" também está na biblioteca, à esquerda: o do balão é o do inspetor, à direita.
     h.get_all_by_label("Relógio")
         .max_by(|a, b| a.rect().left().total_cmp(&b.rect().left()))
-        .expect("Relógio na grade")
+        .expect("Relógio no balão")
         .click();
     h.run();
     assert_eq!(first_key(&h), ButtonAction::Clock);
@@ -112,7 +117,10 @@ fn the_more_menu_clears_the_key_and_the_extra_folds_start_closed() {
     u.app.selected = 0;
     let mut h = harness(u);
     h.run();
-    // Sem ação ao segurar, clique duplo nem dois estados: as seções começam fechadas, dizendo "desligado".
+    // Sem ação ao segurar, clique duplo nem dois estados: "Mais" começa fechada e sem resumo.
+    assert!(h.query_by_label_contains("Ao segurar").is_none());
+    h.get_by_label("Mais").click();
+    h.run();
     h.get_by_label_contains("Ao segurar · desligado");
     h.get_by_label_contains("Clique duplo · desligado");
     h.get_by_label_contains("Dois estados · desligado");
@@ -129,6 +137,8 @@ fn double_tap_is_turned_on_in_its_own_fold() {
     runtime::lock(&u.app.sh).cfg.page_mut().buttons[0].action = ButtonAction::Clock;
     u.app.selected = 0;
     let mut h = harness(u);
+    h.run();
+    h.get_by_label("Mais").click();
     h.run();
     h.get_by_label_contains("Clique duplo · desligado").click();
     h.run();
@@ -185,6 +195,26 @@ fn the_look_tab_stays_inside_the_inspector() {
     assert!(label.left() >= left - 1.0, "cortado à esquerda: {label:?}");
     let pick = h.get_by_label("Escolher").rect();
     assert!(pick.right() <= right + 1.0, "passa da direita: {pick:?}");
+}
+
+#[test]
+fn position_and_font_size_only_show_with_the_label() {
+    let mut u = under_test();
+    runtime::lock(&u.app.sh).cfg.page_mut().buttons[0]
+        .appearance
+        .show_text = false;
+    u.app.selected = 0;
+    u.app.tab = 1;
+    let mut h = harness(u);
+    h.run();
+    assert!(h.query_by_label("Topo").is_none());
+    assert!(h.query_by_label("Tamanho da fonte").is_none());
+    h.get_by_label("Mostrar rótulo").click();
+    h.run();
+    h.get_by_label("Topo");
+    // Só a barra: o número ao lado seria um segundo controle para o mesmo valor.
+    h.get_by_role_and_label(egui::accesskit::Role::Slider, "Tamanho da fonte");
+    assert!(h.query_by_role(egui::accesskit::Role::SpinButton).is_none());
 }
 
 #[test]
@@ -276,6 +306,8 @@ fn a_long_summary_in_a_fold_title_stays_inside_the_inspector() {
     u.app.selected = 0;
     let mut h = harness(u);
     h.run();
+    // Com algo ligado, "Mais" abre sozinha e diz o quê no título.
+    h.get_by_label("Mais · Ao segurar");
     let fold = h.get_by_label_contains("Ao segurar · Roda: WWW").rect();
     assert!(fold.right() <= INSPECTOR_INNER.1 + 1.0, "{fold:?}");
     let test = h.get_by_label("Testar").rect();
@@ -330,4 +362,96 @@ fn repeated_drops_warn_even_while_connected() {
             h.get_by_label_contains(&format!("Caiu {drops} vezes"));
         }
     }
+}
+
+/// Sem conexão por um motivo conhecido, o aviso diz o que fazer, e isso vence a contagem de quedas.
+#[test]
+fn the_banner_explains_why_the_device_is_absent() {
+    use crate::usb::Absence;
+    let cases = [
+        (
+            false,
+            Absence::NoHid,
+            7,
+            Some("O aparelho não respondeu ao USB."),
+        ),
+        (false, Absence::OpenFailed, 0, Some("O aparelho não abriu.")),
+        (false, Absence::Unplugged, 0, Some("Aparelho desconectado.")),
+        // Conectado, o motivo antigo não vale.
+        (true, Absence::NoHid, 0, None),
+    ];
+    for (connected, absence, drops, title) in cases {
+        let u = under_test();
+        {
+            let mut g = runtime::lock(&u.app.sh);
+            g.connected = connected;
+            g.absence = absence;
+            g.recent_drops = drops;
+        }
+        let mut h = harness(u);
+        h.run();
+        let titles = [
+            "O aparelho não respondeu ao USB.",
+            "O aparelho não abriu.",
+            "Aparelho desconectado.",
+            "Conexão instável.",
+        ];
+        for t in titles {
+            let shown = h.query_by_label(t).is_some();
+            assert_eq!(
+                shown,
+                title == Some(t),
+                "{absence:?} conectado={connected}: {t}"
+            );
+        }
+        if !connected {
+            h.get_by_label("Reconectar");
+        }
+    }
+}
+
+/// A escolha grava os minutos do nome, não a posição na lista ("Após 5 min" gravava 2).
+#[test]
+fn the_sleep_choice_saves_the_minutes_it_names() {
+    let mut u = under_test();
+    u.app.settings_open = true;
+    u.app.settings_tab = 1;
+    let mut h = harness(u);
+    h.run();
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Apagar a tela sem uso")
+        .click();
+    h.run();
+    h.get_by_label("Após 5 min").click();
+    h.run();
+    let minutes = runtime::lock(&h.state().app.sh).cfg.ui.sleep_minutes;
+    assert_eq!(minutes, 5);
+}
+
+#[test]
+fn the_page_menu_duplicates_the_page() {
+    let mut h = harness(under_test());
+    h.run();
+    h.get_by_label("Opções da página").click();
+    h.run();
+    h.get_by_label_contains("Duplicar página").click();
+    // A página nova entra deslizando: mais quadros que o limite do `run`.
+    h.run_steps(20);
+    let sh = h.state().app.sh.clone();
+    let g = runtime::lock(&sh);
+    let profile = &g.cfg.profiles[0];
+    assert_eq!((profile.pages.len(), profile.active_page), (2, 1));
+}
+
+#[test]
+fn a_library_action_that_needs_a_choice_opens_the_action_tab() {
+    let mut u = under_test();
+    u.app.selected = 0;
+    u.app.tab = inspector::TAB_ACTION + 1;
+    u.app.query = "ir para".into();
+    let mut h = harness(u);
+    h.run();
+    h.get_by_label("Ir para página").click();
+    h.run();
+    assert_eq!(h.state().app.tab, inspector::TAB_ACTION);
+    assert_eq!(first_key(&h), ButtonAction::SwitchPage { page: 0 });
 }

@@ -9,14 +9,14 @@ Preparação: abra o editor, ponha uma ação visível em cada botão testado (p
 | # | O que verificar | Como | Esperado | Resultado |
 |---|---|---|---|---|
 | 1 | Imagem em todas as 15 teclas | `keyforge.exe --probe`, depois olhe o aparelho | Cada tecla mostra a imagem configurada, sem corte nas bordas | não verificado |
-| 2 | Aperto chega ao programa | Aperte uma tecla com a ação "Mudo" | O volume muda uma vez | não verificado |
-| 3 | Soltura chega ao programa | Segure a tecla por 2 s e solte | Nada acontece antes de soltar; a ação roda ao soltar | não verificado |
-| 4 | Pressão longa | Configure "Ao segurar" em outra ação; segure por mais que o limite (500 ms) | Roda a ação longa, não a curta | não verificado |
+| 2 | Aperto chega ao programa | Aperte uma tecla com a ação "Mudo" | O volume muda uma vez | aperto das 15 teclas ok em 2026-12-20 (autoteste, Linux, 0.1.2) e em 2026-10-31 pelos itens 12 e 14; a ação "Mudo" em si não verificada |
+| 3 | Soltura chega ao programa | Segure a tecla por 2 s e solte | Nada acontece antes de soltar; a ação roda ao soltar | soltura chega ao programa: ok 2026-12-20 (autoteste, pressão de 1809 ms medida do aperto à soltura); a ação ao soltar não verificada |
+| 4 | Pressão longa | Configure "Ao segurar" em outra ação; segure por mais que o limite (500 ms) | Roda a ação longa, não a curta | pressão longa detectada: ok 2026-12-20 (autoteste); a ação longa no lugar da curta não verificada |
 | 5 | Troca de página pelo aparelho | Tecla com "Página 2" | O aparelho redesenha as 15 teclas da página 2 e o editor aberto não desfaz a troca ao salvar | não verificado |
 | 6 | Reconexão | Desligue e religue o cabo USB | O editor mostra CONECTADO de novo e as imagens voltam sozinhas | não verificado |
 | 7 | Encerrar o serviço à mão | Encerre o processo `--background` no Gerenciador de Tarefas | Nada reinicia (isso não é pânico); abra de novo pela bandeja ou pelo início automático | não verificado |
 | 8 | Lateral sem teclas | Toque e aperte a faixa lateral, à direita das 15 teclas | Nada acontece: no AKP153E ela é só uma tela (ver abaixo) | não verificado |
-| 9 | Brilho | Preferências > Brilho do aparelho: arraste de 100% até 5% e volte | O aparelho escurece e clareia ao salvar, sem reiniciar nem apagar as imagens; após reconectar o cabo, volta ao último valor | não verificado |
+| 9 | Brilho | Preferências > Brilho do aparelho: arraste de 100% até 5% e volte | O aparelho escurece e clareia ao salvar, sem reiniciar nem apagar as imagens; após reconectar o cabo, volta ao último valor | brilho muda no aparelho: ok 2026-12-20 (autoteste); pelas Preferências e após reconectar, não verificado |
 | 10 | Tecla afunda | Segure qualquer tecla com ação | Enquanto segura, a imagem fica menor sobre preto; ao soltar, volta ao normal | ok em 2026-10-31 (usuário, Linux, AKP153E 0300:3010) |
 | 11 | Descanso da tela | Preferências > Apagar a tela sem uso: 1 min; espere 1 min sem tocar | A tela apaga; o primeiro toque só acende (a ação não roda); o segundo roda | ok 2026-10-31 (usuário, Linux, AKP153E 0300:3010) |
 | 12 | Teclas de brilho | Biblioteca > Aparelho > "Brilho −" numa tecla; aperte 3 vezes | O aparelho escurece 10% a cada toque; as Preferências mostram o valor novo | ok 2026-10-31 (usuário, Linux, AKP153E 0300:3010) |
@@ -52,6 +52,12 @@ Para registrar um resultado, troque "não verificado" por `ok AAAA-MM-DD` ou des
 `journalctl -k`, e nenhuma nos 90 s observados depois. Parte delas aconteceu antes de o Keyforge reconectar, o que
 aponta para cabo, porta ou aparelho. Mesmo sintoma de 2026-10-29 (`docs/LINUX.md`). Falta repetir em outra porta, direto
 no computador, com outro cabo de dados.
+
+2026-12-20, Linux: o aparelho ficou no USB sem interface HID (`can't set config #1, error -71` no kernel,
+nenhum `hidraw`), e "Reconectar" não tinha efeito visível. O serviço agora diz o motivo ("O aparelho não
+respondeu ao USB", também no log e no `--probe`) e "Reconectar" tenta na hora. `--probe` conferido nesse
+estado em 2026-12-20; o aviso no editor com o serviço novo ainda não (o aparelho voltou sozinho às 23:09 e não travou de novo). Com a
+0.1.2 instalada, "Reconectar" reconectou em 0,1 s e o autoteste passou sem falhas (23:40).
 
 ## Pendências de código
 

@@ -30,6 +30,9 @@ pub struct Shared {
     pub drops: super::drops::Drops,
     /// No editor: quantas quedas recentes o serviço contou.
     pub recent_drops: u32,
+    /// Por que não há conexão (vale com `connected == false`): no serviço, o que a thread USB viu;
+    /// no editor, o que o serviço disse no último `status`.
+    pub absence: crate::usb::Absence,
     /// Mixer de volume aberto no aparelho; enquanto existir, ele substitui a página nas teclas.
     pub mixer: Option<MixerView>,
     /// No serviço: apps que ganharam o foco há pouco (o mais novo primeiro), para o editor sugerir.
@@ -59,6 +62,7 @@ pub fn new_state(cfg: AppConfig, icon_px: u32) -> SharedState {
         icon_px,
         drops: super::drops::Drops::default(),
         recent_drops: 0,
+        absence: crate::usb::Absence::default(),
         mixer: None,
         recent_apps: Vec::new(),
         obs: crate::obs::ObsState::default(),
@@ -609,11 +613,13 @@ pub fn spawn_status_poll(state: SharedState) {
         let connected = parts.next() == Some("1");
         let icon_px = parts.next().and_then(|v| v.parse().ok());
         let drops = parts.next().and_then(|v| v.parse().ok());
+        let absence = crate::usb::Absence::from_name(parts.next().unwrap_or_default());
         {
             let mut sh = lock(&state);
             sh.connected = connected;
             sh.service_running = reply.is_some();
             sh.recent_drops = drops.unwrap_or(0);
+            sh.absence = absence;
             if let Some(px) = icon_px {
                 sh.icon_px = px;
             }
@@ -708,6 +714,7 @@ pub fn spawn(state: SharedState, tx: Sender<UsbCmd>, rx: Receiver<UsbEvent>, exe
             match event {
                 UsbEvent::Info { icon_px } => lock(&state).icon_px = icon_px,
                 UsbEvent::Dropped => lock(&state).drops.record(Instant::now()),
+                UsbEvent::Absent(why) => lock(&state).absence = why,
                 UsbEvent::Status(connected) => {
                     // Sem aparelho não chega a soltura da tecla que encerraria uma repetição.
                     hold = None;

@@ -179,6 +179,12 @@ pub fn slider(
     ui.add(s)
 }
 
+/// Slider só com a barra, na largura toda: para valores que se julgam vendo a prévia, não o número.
+pub fn slider_bar(ui: &mut Ui, value: &mut f32, range: std::ops::RangeInclusive<f32>) -> Response {
+    ui.spacing_mut().slider_width = ui.available_width();
+    ui.add(egui::Slider::new(value, range).show_value(false))
+}
+
 /// Combo box padrão: seleção única com seta, raio `radius::CONTROL`. `id` distingue combos na
 /// mesma área (sem ele, dois combos sem rótulo dividiriam o mesmo estado de aberto/fechado).
 /// `name` é o que o seletor escolhe ("Perfil", "Apagar a tela sem uso"): o leitor de tela diz
