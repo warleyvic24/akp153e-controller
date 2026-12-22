@@ -8,6 +8,7 @@ mod beautify;
 mod checks;
 mod device_view;
 mod favicon;
+mod gestures;
 mod history;
 mod icon_picker;
 mod import_ui;
@@ -75,7 +76,9 @@ pub(crate) struct App {
     history: history::History<AppConfig>,
     edited: bool,
     applied_ui: Option<UiSettings>,
-    tab: usize,
+    gesture: gestures::Gesture,
+    /// Tecla do último quadro do inspetor: outra tecla volta ao gesto "Tocar".
+    inspected: Option<picker::ButtonSlot>,
     query: String,
     clipboard: Option<ButtonConfig>,
     recording: Option<&'static str>,
@@ -131,7 +134,8 @@ impl App {
             history: history::History::new(),
             edited: false,
             applied_ui: None,
-            tab: 0,
+            gesture: gestures::Gesture::default(),
+            inspected: None,
             query: String::new(),
             clipboard: None,
             recording: None,
@@ -180,7 +184,12 @@ impl App {
                     let sh = self.sh.clone();
                     self.import_profile(&mut runtime::lock(&sh), std::path::Path::new(file));
                 }
-                Some(("tab", n)) => self.tab = n.parse().unwrap_or(0),
+                Some(("tab", n)) => {
+                    let index = n.parse::<usize>().unwrap_or(0);
+                    if let Some((gesture, _)) = gestures::Gesture::ALL.get(index) {
+                        self.gesture = *gesture;
+                    }
+                }
                 _ if item == "settings" => self.settings_open = true,
                 _ if item == "picker" => self.picker.show(),
                 _ if item == "library" => self.library_open = true,
@@ -241,11 +250,8 @@ impl App {
         b.appearance.icon = Some(p.icon.to_string());
         b.appearance.icon_path = None;
         b.appearance.background = BLANK_BACKGROUND;
-        // Falta escolher algo (o atalho, a página, o endereço...): abre a aba onde se escolhe.
-        let targets = action_ui::Targets::from(&g.cfg);
-        if checks::action_problem(&p.action, &targets).is_some() {
-            self.tab = inspector::TAB_ACTION;
-        }
+        // A biblioteca define a ação do toque: mostra os campos dela, não os de outro gesto.
+        self.gesture = gestures::Gesture::Tap;
         self.touch();
         self.warn_replaced(replaced, button);
     }

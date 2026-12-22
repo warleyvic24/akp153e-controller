@@ -1,16 +1,13 @@
 //! Barra do topo do editor (marca, perfil, estado, desfazer/refazer, menus) e abas de página.
-use super::{theme, widgets, App};
+use super::{widgets, App};
 use crate::editor::theme::Palette;
-use crate::editor::tokens::text::TITLE;
 use crate::platform::shell;
 use crate::service::runtime;
 use crate::strings::{display_name, t, tf};
-use eframe::egui::{self, Align, Color32, Frame, Layout, Margin, RichText, Sense};
+use eframe::egui::{self, Align, Color32, Frame, Layout, Margin, Sense};
 
 const CONN_POPUP_WIDTH: f32 = 220.0;
-const WORDMARK_GAP: f32 = 8.0;
-const TOP_SEPARATOR_HEIGHT: f32 = 18.0;
-const PROFILE_ICON: f32 = 14.0;
+const BAR_GAP: f32 = 8.0;
 const MANAGE_MENU_WIDTH: f32 = 260.0;
 const PAGE_MENU_WIDTH: f32 = 220.0;
 
@@ -66,9 +63,10 @@ impl App {
                 if widgets::icon_button(ui, "settings", "Preferências", true, pal).clicked() {
                     self.open_settings();
                 }
-                ui.add_space(WORDMARK_GAP);
+                super::stage::shortcuts_button(ui, pal);
+                ui.add_space(BAR_GAP);
                 self.undo_redo(ui, undo, redo, pal);
-                ui.add_space(WORDMARK_GAP);
+                ui.add_space(BAR_GAP);
                 self.sync_chip(ui, g, pal);
                 let left = Layout::left_to_right(Align::Center);
                 ui.with_layout(left, |ui| {
@@ -79,25 +77,7 @@ impl App {
                         self.library_open = !self.library_open;
                     }
                     widgets::brand_mark(ui, accent);
-                    if panels.full_top_bar {
-                        ui.label(
-                            RichText::new("Keyforge")
-                                .font(theme::display_font(TITLE - 2.0))
-                                .color(pal.fg)
-                                .strong(),
-                        );
-                        ui.add_space(WORDMARK_GAP);
-                        // Filete vertical entre a marca e o contexto (perfil).
-                        let (sep, _) = ui.allocate_exact_size(
-                            egui::vec2(1.0, TOP_SEPARATOR_HEIGHT),
-                            Sense::hover(),
-                        );
-                        ui.painter().rect_filled(sep, 0.0, pal.line);
-                        ui.add_space(WORDMARK_GAP);
-                        widgets::icon(ui, "user", PROFILE_ICON, pal.muted);
-                    }
                     self.profile_combo(ui, g, pal);
-                    // Gerenciar fica junto do perfil, que é o que ele gerencia.
                     self.manage_menu(ui, g, pal);
                 });
             });
@@ -380,8 +360,7 @@ impl App {
         g: &mut runtime::Shared,
         pal: &Palette,
     ) {
-        let kind = widgets::ButtonKind::Ghost;
-        let open = widgets::button(ui, Some("layers"), "Gerenciar", kind, true, 0.0, pal);
+        let open = widgets::icon_button(ui, "more", "Opções do perfil", true, pal);
         egui::Popup::menu(&open).show(|ui| {
             ui.set_min_width(MANAGE_MENU_WIDTH);
             let prof = g.cfg.active_profile;

@@ -9,7 +9,8 @@ use eframe::egui::{self, vec2, Color32, CornerRadius, Sense, Stroke};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-const CELL: f32 = 40.0;
+/// Menor célula; ela cresce para a grade fechar na borda do painel.
+const CELL: f32 = 36.0;
 const GAP: f32 = 6.0;
 const GLYPH: f32 = 20.0;
 /// Textura com o dobro do tamanho exibido: nítida em telas com escala.
@@ -65,16 +66,23 @@ pub(crate) fn paint_any(
     }
 }
 
+/// Lado da célula para as colunas ocuparem a largura toda (sem sobra à direita).
+fn cell_size(width: f32) -> f32 {
+    let columns = ((width + GAP) / (CELL + GAP)).floor().max(1.0);
+    ((width - GAP * (columns - 1.0)) / columns).floor()
+}
+
 /// Uma célula da grade. `id` vazio é "sem ícone"; ícones antigos (embutidos) são desenhados a traço.
 fn cell(
     ui: &mut egui::Ui,
+    size: f32,
     id: &str,
     name: &str,
     on: bool,
     pal: &Palette,
     ink: Color32,
 ) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(CELL, CELL), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, name));
     let p = ui.painter();
     let round = CornerRadius::from(tokens::radius::CONTROL);
@@ -84,12 +92,11 @@ fn cell(
         pal.field
     };
     p.rect_filled(rect, round, fill);
-    let border = if on {
-        Stroke::new(2.0_f32, ink)
-    } else {
-        Stroke::new(1.0_f32, pal.control)
-    };
-    p.rect_stroke(rect, round, border, egui::StrokeKind::Inside);
+    // Contorno só na escolhida: em 60 células ele pesa mais que os ícones.
+    if on {
+        let border = Stroke::new(2.0_f32, ink);
+        p.rect_stroke(rect, round, border, egui::StrokeKind::Inside);
+    }
     let color = if on { ink } else { pal.fg };
     if id.is_empty() {
         let font = egui::FontId::monospace(NO_ICON_FONT);
@@ -107,7 +114,7 @@ fn cell(
 }
 
 /// Nome legível de um id: o nome do ícone embutido ou o nome Lucide.
-fn display_name(id: &str) -> String {
+pub(super) fn display_name(id: &str) -> String {
     if let Some(name) = id.strip_prefix(icon_library::PREFIX) {
         return name.replace('-', " ");
     }
@@ -139,6 +146,7 @@ pub fn icon_section(
     let results = icon_library::search(&query, MAX_RESULTS);
     let current = ap.icon.clone();
     ui.add_space(tokens::space::XS);
+    let size = cell_size(ui.available_width());
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(GAP, GAP);
         let mut options: Vec<String> = vec![String::new()];
@@ -167,7 +175,7 @@ pub fn icon_section(
             } else {
                 display_name(&id)
             };
-            if cell(ui, &id, &name, on, pal, ink).clicked() {
+            if cell(ui, size, &id, &name, on, pal, ink).clicked() {
                 ap.icon = (!id.is_empty()).then(|| id.clone());
                 if !id.is_empty() {
                     ap.icon_path = None;

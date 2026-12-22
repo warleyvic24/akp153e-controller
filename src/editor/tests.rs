@@ -188,7 +188,7 @@ fn picker_window_opens_and_lists_the_scanned_apps() {
 }
 
 /// Todo controle interativo precisa de nome para o leitor de tela. Roda o editor sem janela,
-/// com as três abas, os tipos de ação e as Preferências, e lista o que ficou sem nome.
+/// com os três gestos, os tipos de ação e as Preferências, e lista o que ficou sem nome.
 #[test]
 fn every_interactive_control_has_an_accessible_name() {
     use egui::accesskit::Role;
@@ -228,12 +228,12 @@ fn every_interactive_control_has_an_accessible_name() {
         Role::ColorWell,
     ];
     let mut unnamed: Vec<String> = Vec::new();
-    for tab in 0..2 {
+    for (gesture, _) in gestures::Gesture::ALL {
         for action in &actions {
-            if tab != inspector::TAB_ACTION && *action != ButtonAction::None {
+            if gesture != gestures::Gesture::Tap && *action != ButtonAction::None {
                 continue;
             }
-            app.tab = tab;
+            app.gesture = gesture;
             app.settings_open = true;
             let mut guard = runtime::lock(&sh);
             let g: &mut runtime::Shared = &mut guard;
@@ -271,7 +271,7 @@ fn every_interactive_control_has_an_accessible_name() {
                     && node.role() != egui::accesskit::Role::Unknown
                     && node.role() != egui::accesskit::Role::ScrollBar;
                 if (checked.contains(&node.role()) || clickable) && !named {
-                    unnamed.push(format!("aba {tab}, {action:?}: {:?}", node.role()));
+                    unnamed.push(format!("{gesture:?}, {action:?}: {:?}", node.role()));
                 }
             }
         }

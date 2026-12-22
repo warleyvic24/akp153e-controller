@@ -1,5 +1,5 @@
 //! O que o editor lembra entre aberturas e que não é configuração do aparelho: as ações usadas
-//! por último (seção "Recentes" da biblioteca). Fica em `editor.json`, ao lado da config, e um
+//! por último (seção "Recentes" da biblioteca) e as categorias que ficaram abertas nela. Fica em `editor.json`, ao lado da config, e um
 //! arquivo ilegível só faz o editor começar do zero.
 use crate::config::schema::AppConfig;
 use serde::{Deserialize, Serialize};
@@ -13,6 +13,8 @@ pub(super) const MAX_RECENT: usize = 6;
 pub(super) struct Memory {
     /// Nome (em português, a chave do preset) das ações aplicadas, a mais nova primeiro.
     pub recent: Vec<String>,
+    /// Categorias da biblioteca deixadas abertas (em português, a chave).
+    pub open: Vec<String>,
 }
 
 impl Memory {
@@ -32,6 +34,22 @@ impl Memory {
         self.recent.retain(|r| r != preset);
         self.recent.insert(0, preset.to_string());
         self.recent.truncate(MAX_RECENT);
+        self.save();
+    }
+
+    /// Na primeira vez (nada usado, nada aberto) a primeira categoria se abre sozinha: uma lista
+    /// só de títulos não diz o que há dentro.
+    pub fn is_open(&self, category: &str, first: bool) -> bool {
+        let untouched = self.open.is_empty() && self.recent.is_empty();
+        self.open.iter().any(|c| c == category) || (first && untouched)
+    }
+
+    /// Abre ou fecha a categoria e grava.
+    pub fn set_open(&mut self, category: &str, open: bool) {
+        self.open.retain(|c| c != category);
+        if open {
+            self.open.push(category.to_string());
+        }
         self.save();
     }
 
@@ -60,5 +78,15 @@ mod tests {
             m.used(p);
         }
         assert_eq!(m.recent, ["G", "F", "E", "D", "A", "C"]);
+    }
+
+    #[test]
+    fn categories_stay_as_left_and_only_a_newcomer_sees_the_first_one_open() {
+        let mut m = Memory::default();
+        assert!(m.is_open("Mídia", true) && !m.is_open("Web", false));
+        m.set_open("Web", true);
+        assert!(m.is_open("Web", false) && !m.is_open("Mídia", true));
+        m.set_open("Web", false);
+        assert!(!m.is_open("Web", false));
     }
 }

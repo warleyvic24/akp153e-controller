@@ -111,19 +111,12 @@ fn an_empty_key_shows_the_compact_row_not_the_open_grid() {
 }
 
 #[test]
-fn the_more_menu_clears_the_key_and_the_extra_folds_start_closed() {
+fn the_key_menu_clears_the_key() {
     let mut u = under_test();
     runtime::lock(&u.app.sh).cfg.page_mut().buttons[0].action = ButtonAction::Clock;
     u.app.selected = 0;
     let mut h = harness(u);
     h.run();
-    // Sem ação ao segurar, clique duplo nem dois estados: "Mais" começa fechada e sem resumo.
-    assert!(h.query_by_label_contains("Ao segurar").is_none());
-    h.get_by_label("Mais").click();
-    h.run();
-    h.get_by_label_contains("Ao segurar · desligado");
-    h.get_by_label_contains("Clique duplo · desligado");
-    h.get_by_label_contains("Dois estados · desligado");
     h.get_by_label("Mais ações da tecla").click();
     h.run();
     h.get_by_label_contains("Limpar tecla").click();
@@ -131,23 +124,86 @@ fn the_more_menu_clears_the_key_and_the_extra_folds_start_closed() {
     assert_eq!(first_key(&h), ButtonAction::None);
 }
 
+/// Escolhe um tipo na grade do inspetor (a biblioteca, à esquerda, tem nomes iguais).
+fn pick_kind(h: &mut Harness<'_, Under>, kind: &str) {
+    h.get_by_label_contains("Tipo de ação:").click();
+    h.run();
+    h.get_all_by_label(kind)
+        .max_by(|a, b| a.rect().left().total_cmp(&b.rect().left()))
+        .expect("tipo no balão")
+        .click();
+    h.run();
+}
+
 #[test]
-fn double_tap_is_turned_on_in_its_own_fold() {
+fn each_gesture_has_its_own_action_and_none_turns_it_off() {
     let mut u = under_test();
-    runtime::lock(&u.app.sh).cfg.page_mut().buttons[0].action = ButtonAction::Clock;
+    runtime::lock(&u.app.sh).cfg.page_mut().buttons[0].action = ButtonAction::OpenMixer;
     u.app.selected = 0;
     let mut h = harness(u);
     h.run();
-    h.get_by_label("Mais").click();
+    let key =
+        |h: &Harness<'_, Under>| runtime::lock(&h.state().app.sh).cfg.page().buttons[0].clone();
+    h.get_by_label("Segurar").click();
     h.run();
-    h.get_by_label_contains("Clique duplo · desligado").click();
+    pick_kind(&mut h, "Relógio");
+    assert_eq!(key(&h).long_press_action, Some(ButtonAction::Clock));
+    // O gesto em uso fica marcado no seletor, mesmo vendo outro.
+    h.get_by_label("2 toques").click();
     h.run();
-    h.get_by_label("Fazer outra ação no clique duplo").click();
+    h.get_by_label("Segurar, em uso");
+    pick_kind(&mut h, "Relógio");
+    assert_eq!(key(&h).double_tap_action, Some(ButtonAction::Clock));
+    assert_eq!(key(&h).double_tap_window_ms, 300);
+    pick_kind(&mut h, "Nenhuma");
+    assert_eq!(key(&h).double_tap_action, None, "Nenhuma desliga o gesto");
+    assert_eq!(key(&h).long_press_action, Some(ButtonAction::Clock));
+    assert_eq!(key(&h).action, ButtonAction::OpenMixer, "o toque continua");
+}
+
+#[test]
+fn another_key_goes_back_to_the_tap_gesture() {
+    let mut u = under_test();
+    u.app.selected = 0;
+    let mut h = harness(u);
     h.run();
-    let key = runtime::lock(&h.state().app.sh).cfg.page().buttons[0].clone();
-    assert_eq!(key.double_tap_action, Some(ButtonAction::None));
-    assert_eq!(key.double_tap_window_ms, 300);
-    assert_eq!(key.action, ButtonAction::Clock, "o toque simples continua");
+    h.get_by_label("Segurar").click();
+    h.run();
+    assert_eq!(h.state().app.gesture, gestures::Gesture::Hold);
+    h.state_mut().app.selected = 1;
+    h.run();
+    assert_eq!(h.state().app.gesture, gestures::Gesture::Tap);
+}
+
+#[test]
+fn the_key_is_named_at_the_top_of_the_inspector() {
+    let mut u = under_test();
+    u.app.selected = 0;
+    let mut h = harness(u);
+    h.run();
+    h.get_by_label("Nome da tecla").focus();
+    h.run();
+    h.get_by_label("Nome da tecla").type_text("Live");
+    h.run();
+    let g = runtime::lock(&h.state().app.sh);
+    assert_eq!(g.cfg.page().buttons[0].appearance.text, "Live");
+}
+
+#[test]
+fn library_categories_open_and_close_with_a_click() {
+    let mut u = under_test();
+    // Com algo recente, as categorias começam fechadas; "Webhook" mora em "Web".
+    u.app.memory.recent = vec!["Mixer".into()];
+    u.app.memory.open.clear();
+    let mut h = harness(u);
+    h.run();
+    assert!(h.query_by_label("Webhook").is_none());
+    h.get_by_label("Web").click();
+    h.run();
+    h.get_by_label("Webhook");
+    h.get_by_label("Web").click();
+    h.run();
+    assert!(h.query_by_label("Webhook").is_none());
 }
 
 #[test]
@@ -184,14 +240,15 @@ fn a_folder_is_made_from_the_library_and_opened_from_the_key_panel() {
 const INSPECTOR_INNER: (f32, f32) = (1592.0 - 340.0 + 14.0, 1592.0 - 14.0);
 
 #[test]
-fn the_look_tab_stays_inside_the_inspector() {
+fn the_look_stays_inside_the_inspector() {
     let mut u = under_test();
     u.app.selected = 0;
-    u.app.tab = 1;
     let mut h = harness(u);
     h.run();
+    h.get_by_label_contains("Ícone e imagem").click();
+    h.run();
     let (left, right) = INSPECTOR_INNER;
-    let label = h.get_by_label("Mostrar rótulo").rect();
+    let label = h.get_by_label("Mostrar o nome na tecla").rect();
     assert!(label.left() >= left - 1.0, "cortado à esquerda: {label:?}");
     let pick = h.get_by_label("Escolher").rect();
     assert!(pick.right() <= right + 1.0, "passa da direita: {pick:?}");
@@ -204,12 +261,11 @@ fn position_and_font_size_only_show_with_the_label() {
         .appearance
         .show_text = false;
     u.app.selected = 0;
-    u.app.tab = 1;
     let mut h = harness(u);
     h.run();
     assert!(h.query_by_label("Topo").is_none());
     assert!(h.query_by_label("Tamanho da fonte").is_none());
-    h.get_by_label("Mostrar rótulo").click();
+    h.get_by_label("Mostrar o nome na tecla").click();
     h.run();
     h.get_by_label("Topo");
     // Só a barra: o número ao lado seria um segundo controle para o mesmo valor.
@@ -292,26 +348,69 @@ fn the_four_sound_actions_live_under_one_kind() {
     h.get_by_label("Tipo de ação: Som. Trocar");
 }
 
-/// O resumo da ação vai no título da seção: um comando comprido empurrava o painel inteiro.
+/// Nada passa da borda do inspetor, nem no menor tamanho dele, com o conteúdo mais pesado.
 #[test]
-fn a_long_summary_in_a_fold_title_stays_inside_the_inspector() {
-    let mut u = under_test();
-    let command = "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW".to_string();
-    {
-        let mut g = runtime::lock(&u.app.sh);
-        let b = &mut g.cfg.page_mut().buttons[0];
-        b.action = ButtonAction::Clock;
-        b.long_press_action = Some(ButtonAction::RunCommand { command });
+fn nothing_leaves_the_inspector_even_at_its_narrowest() {
+    let long = "W".repeat(40);
+    let command = ButtonAction::RunCommand {
+        command: long.clone(),
+    };
+    for (gesture, _) in gestures::Gesture::ALL {
+        let u = under_test();
+        {
+            let mut g = runtime::lock(&u.app.sh);
+            let b = &mut g.cfg.page_mut().buttons[0];
+            b.action = command.clone();
+            b.long_press_action = Some(command.clone());
+            b.double_tap_action = Some(command.clone());
+            b.appearance.text = long.clone();
+            b.appearance.show_text = true;
+            b.appearance.icon_path = Some(format!("/tmp/{long}.png"));
+            b.toggled_appearance = Some(b.appearance.clone());
+            b.toggled_action = Some(command.clone());
+        }
+        const WIDTH: f32 = 260.0;
+        let mut u = u;
+        u.app.selected = 0;
+        u.app.gesture = gesture;
+        let mut ready = false;
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(WIDTH + 400.0, 1600.0))
+            .build_ui_state(
+                move |ui, u: &mut Under| {
+                    if !ready {
+                        theme::install_fonts(ui.ctx());
+                        theme::apply(ui.ctx(), &runtime::lock(&u.app.sh).cfg.ui);
+                        ready = true;
+                        return;
+                    }
+                    let sh = u.app.sh.clone();
+                    let mut g = runtime::lock(&sh);
+                    let pal = theme::palette(g.cfg.ui.theme);
+                    let accent = theme::accent_color(&g.cfg.ui);
+                    u.app.inspector(ui, &mut g, &pal, accent, WIDTH);
+                },
+                u,
+            );
+        h.run();
+        h.get_by_label_contains("Ícone e imagem").click();
+        h.run();
+        // Janela com 8 de margem do egui_kittest e 14 do painel.
+        let right = WIDTH + 400.0 - 8.0 - 14.0;
+        let left = WIDTH + 400.0 - 8.0 - WIDTH + 14.0;
+        for name in ["Testar", "Mais ações da tecla", "Limpar imagem", "Escolher"] {
+            let r = h.get_by_label(name).rect();
+            assert!(
+                r.right() <= right + 1.0,
+                "{gesture:?}: {name} {r:?} > {right}"
+            );
+            assert!(r.left() >= left - 1.0, "{gesture:?}: {name} {r:?} < {left}");
+        }
+        for fold in ["Ícone e imagem", "Dois estados"] {
+            let r = h.get_by_label_contains(fold).rect();
+            assert!(r.right() <= right + 1.0, "{gesture:?}: {fold} {r:?}");
+        }
     }
-    u.app.selected = 0;
-    let mut h = harness(u);
-    h.run();
-    // Com algo ligado, "Mais" abre sozinha e diz o quê no título.
-    h.get_by_label("Mais · Ao segurar");
-    let fold = h.get_by_label_contains("Ao segurar · Roda: WWW").rect();
-    assert!(fold.right() <= INSPECTOR_INNER.1 + 1.0, "{fold:?}");
-    let test = h.get_by_label("Testar").rect();
-    assert!(test.left() >= INSPECTOR_INNER.0 - 1.0, "{test:?}");
 }
 
 /// Um perfil de fora que roda um comando só entra depois do "Importar".
@@ -443,15 +542,15 @@ fn the_page_menu_duplicates_the_page() {
 }
 
 #[test]
-fn a_library_action_that_needs_a_choice_opens_the_action_tab() {
+fn a_library_action_shows_the_fields_of_the_tap() {
     let mut u = under_test();
     u.app.selected = 0;
-    u.app.tab = inspector::TAB_ACTION + 1;
+    u.app.gesture = gestures::Gesture::Hold;
     u.app.query = "ir para".into();
     let mut h = harness(u);
     h.run();
     h.get_by_label("Ir para página").click();
     h.run();
-    assert_eq!(h.state().app.tab, inspector::TAB_ACTION);
+    assert_eq!(h.state().app.gesture, gestures::Gesture::Tap);
     assert_eq!(first_key(&h), ButtonAction::SwitchPage { page: 0 });
 }

@@ -15,9 +15,12 @@ e este projeto adota [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 - Renomear uma pasta pelo menu punha "Pasta: " no nome dela
 - Excluir uma página antes da aberta mudava a página aberta
 - Mover e excluir página, e excluir perfil, aparecem desligados quando não teriam efeito; mover pula as pastas
+- Imagem com nome de arquivo comprido empurrava os botões para fora do painel
 - Multi-ação sem passos (ou com um passo incompleto) e segundo toque sem ação são apontados na tecla
 
 ### Adicionado
+- Seletor "Tocar / Segurar / 2 toques" no painel da tecla, com um ponto nos gestos em uso (Ctrl+1 a Ctrl+3)
+- Categorias da biblioteca abrem e fecham com um clique, e o editor lembra quais ficaram abertas
 - Duplicar página e duplicar perfil
 - Botão "⋯" ao lado das páginas, com o menu que só existia no clique direito
 - Biblioteca: Atalho, Digitar texto, Multi-ação, Próxima página, Página anterior, Ir para página e Trocar perfil
@@ -29,11 +32,15 @@ e este projeto adota [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 - Repetidos: os itens de página no menu "Gerenciar", "Reconectar" nas Preferências e a pasta de logs no selo do topo
 - Biblioteca: a seção "Edição" (Copiar, Colar, Recortar, Desfazer, Salvar: use "Atalho") e "Área 1" a "Área 4" do
   Omarchy. As teclas já configuradas com elas continuam funcionando; o modelo "Trabalho" fica com 11 teclas
+- O nome "Keyforge" escrito na barra e a luz de conexão desenhada no aparelho (o selo da barra já diz o estado)
 - Textos de ajuda que só repetiam o que a tela mostra, no palco, na biblioteca, no inspetor e nas Preferências
 
 ### Alterado
+- Cor da tecla: uma cor só, em vez de sete amostras mais "Outra"; a do ícone e do texto foi para "Ícone e imagem"
+- O painel da tecla é uma coluna só, sem abas: nome editável no topo, ação do gesto, cor; ícones e dois estados
+  recolhidos. Escolher a ação liga o gesto e "Nenhuma" o desliga, sem caixas de marcar
+- Barra: "Gerenciar" virou o "⋯" ao lado do perfil, e o "?" dos atalhos foi para perto das Preferências
 - Tecla vazia: a mesma linha "Trocar ▾" das outras, em vez da grade aberta com todos os tipos
-- "Ao segurar", "Clique duplo" e "Dois estados" ficam em "Mais", que diz no título só o que está ligado
 - O topo do inspetor não repete a ação, que está no campo logo abaixo
 - Aparência: posição e tamanho da fonte só aparecem com o rótulo à mostra; o tamanho é só a barra
 - Palco: em repouso, a tecla vazia mostra só o "+"; os atalhos ficam sempre no "?"; "Organizar cores" foi para o

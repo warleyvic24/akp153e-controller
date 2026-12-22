@@ -15,6 +15,8 @@ use eframe::egui::{
 const PANEL_MARGIN: f32 = 12.0;
 const ROW_HEIGHT: f32 = 36.0;
 const ROW_GAP: f32 = 2.0;
+const CATEGORY_HEIGHT: f32 = 34.0;
+const CATEGORY_CHEVRON: f32 = 14.0;
 const BADGE: f32 = 28.0;
 const BADGE_ICON: f32 = 16.0;
 const APPLY_TINT: f32 = 0.14;
@@ -39,6 +41,32 @@ fn fold(s: &str) -> String {
 /// A busca (já em `fold`) casa com o nome ou a categoria, em português ou no idioma da interface.
 fn search_matches(folded_query: &str, texts: &[&str]) -> bool {
     texts.iter().any(|s| fold(s).contains(folded_query))
+}
+
+/// Título de uma categoria: um clique abre ou fecha as ações dela.
+fn category_row(ui: &mut Ui, category: &str, open: bool, pal: &Palette) -> egui::Response {
+    let label = t(category);
+    let size = vec2(ui.available_width(), CATEGORY_HEIGHT);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::DisclosureTriangle, true, open, label)
+    });
+    let hot = resp.hovered() || resp.has_focus();
+    let painter = ui.painter();
+    if hot {
+        painter.rect_filled(rect, CornerRadius::from(radius::CONTROL), pal.raise);
+    }
+    let font = egui::FontId::proportional(text::BODY);
+    let at = pos2(rect.left() + space::SM, rect.center().y);
+    painter.text(at, egui::Align2::LEFT_CENTER, label, font, pal.fg);
+    let chevron = if open {
+        "chevron-down"
+    } else {
+        "chevron-right"
+    };
+    let at = pos2(rect.right() - space::MD, rect.center().y);
+    widgets::ui_icon(painter, at, CATEGORY_CHEVRON, chevron, pal.muted);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// Linha da biblioteca: selo com ícone, nome e, ao passar o mouse, o atalho "+ Tecla N".
@@ -67,8 +95,6 @@ fn library_row(
         pos2(rect.left() + space::XS + BADGE / 2.0, rect.center().y),
         vec2(BADGE, BADGE),
     );
-    let badge_fill = if hot { pal.panel } else { pal.raise };
-    painter.rect_filled(badge, CornerRadius::from(radius::CONTROL - 1.0), badge_fill);
     super::icon_picker::paint_any(
         painter,
         ui.ctx(),
@@ -156,9 +182,10 @@ impl App {
         }
     }
 
-    /// Grupos e linhas visíveis (todos, ou só os que casam com a busca); devolve a ação clicada.
+    /// Recentes e categorias (recolhidas até um clique); a busca mostra tudo que casa, de qualquer
+    /// categoria. Devolve a ação clicada.
     fn library_list(
-        &self,
+        &mut self,
         ui: &mut Ui,
         ctx: &egui::Context,
         pal: &Palette,
@@ -189,16 +216,32 @@ impl App {
         }
         let mut shown = 0;
         let mut category = "";
+        let mut open = true;
+        let mut toggled = None;
         for (i, p) in self.presets.iter().enumerate() {
             let texts = [p.label, t(p.label), p.category, t(p.category)];
             if !q.is_empty() && !search_matches(&q, &texts) {
                 continue;
             }
             if p.category != category {
+                let first = category.is_empty();
                 category = p.category;
-                widgets::section(ui, category, pal);
+                if q.is_empty() {
+                    open = self.memory.is_open(category, first);
+                    if first {
+                        ui.add_space(space::SM);
+                    }
+                    if category_row(ui, category, open, pal).clicked() {
+                        toggled = Some((category, !open));
+                    }
+                } else {
+                    widgets::section(ui, category, pal);
+                }
             }
             shown += 1;
+            if !open {
+                continue;
+            }
             let resp = library_row(ui, p, self.selected, pal, accent);
             if resp.clicked() {
                 picked = Some(i);
@@ -206,6 +249,9 @@ impl App {
             if resp.drag_started() {
                 egui::DragAndDrop::set_payload(ctx, Dragged::Preset(i));
             }
+        }
+        if let Some((category, open)) = toggled {
+            self.memory.set_open(category, open);
         }
         if shown == 0 {
             let msg = tf("Nada encontrado para “{}”.", &[&self.query.trim()]);

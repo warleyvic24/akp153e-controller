@@ -10,8 +10,6 @@ pub(crate) const INSPECTOR_WIDTH: f32 = 340.0;
 const INSPECTOR_MIN: f32 = 260.0;
 /// Palco com cinco teclas no tamanho mínimo, moldura e margens.
 const STAGE_MIN: f32 = 380.0;
-/// Barra de cima: abaixo disto o logotipo e o rótulo "Perfil" saem para caber o resto.
-const TOP_BAR_FULL: f32 = 860.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Panels {
@@ -20,21 +18,17 @@ pub(crate) struct Panels {
     pub library: bool,
     pub inspector: bool,
     pub inspector_width: f32,
-    /// Barra de cima completa (logotipo e rótulo "Perfil").
-    pub full_top_bar: bool,
 }
 
 /// Painéis para a largura `width` (em pontos); `library_open` só vale no modo compacto.
 pub(crate) fn panels(width: f32, library_open: bool) -> Panels {
     let compact = width < LIBRARY_WIDTH + INSPECTOR_WIDTH + STAGE_MIN;
-    let full_top_bar = width >= TOP_BAR_FULL;
     if !compact {
         return Panels {
             compact,
             library: true,
             inspector: true,
             inspector_width: INSPECTOR_WIDTH,
-            full_top_bar,
         };
     }
     Panels {
@@ -42,7 +36,6 @@ pub(crate) fn panels(width: f32, library_open: bool) -> Panels {
         library: library_open,
         inspector: !library_open,
         inspector_width: (width - STAGE_MIN).clamp(INSPECTOR_MIN, INSPECTOR_WIDTH),
-        full_top_bar,
     }
 }
 
@@ -53,7 +46,7 @@ mod tests {
     #[test]
     fn a_wide_window_shows_everything() {
         let p = panels(1500.0, false);
-        assert!(!p.compact && p.library && p.inspector && p.full_top_bar);
+        assert!(!p.compact && p.library && p.inspector);
         assert_eq!(p.inspector_width, INSPECTOR_WIDTH);
     }
 
@@ -61,7 +54,6 @@ mod tests {
     fn a_narrow_window_shows_one_side_panel_at_a_time() {
         let closed = panels(749.0, false);
         assert!(closed.compact && !closed.library && closed.inspector);
-        assert!(!closed.full_top_bar);
         let open = panels(749.0, true);
         assert!(open.library && !open.inspector);
     }

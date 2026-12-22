@@ -54,9 +54,6 @@ pub(crate) fn category_color(action: &ButtonAction) -> Option<[u8; 3]> {
     })
 }
 
-/// Cores oferecidas no seletor do inspetor (a última é o grafite neutro).
-pub const SWATCHES: [[u8; 3]; 7] = [MEDIA, KEYS, APPS, WEB, NAV, [42, 47, 58], [0, 0, 0]];
-
 fn hotkey(keys: &[&str]) -> ButtonAction {
     ButtonAction::Hotkey {
         keys: keys.iter().map(std::string::ToString::to_string).collect(),

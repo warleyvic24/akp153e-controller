@@ -33,7 +33,6 @@ pub mod text {
     pub const SMALL: f32 = 12.5; // Secondary text
     pub const BODY: f32 = 13.5; // Base body text
     pub const BODY_LG: f32 = 14.5; // Larger body
-    pub const TITLE: f32 = 16.5; // Section titles
     pub const TITLE_LG: f32 = 19.0; // Large titles
     pub const DISPLAY: f32 = 24.0; // Hero display
 }

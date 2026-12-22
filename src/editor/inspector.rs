@@ -2,7 +2,8 @@
 use super::{checks, is_blank, key_view, summary, theme, tokens, widgets, App};
 use crate::config::schema::*;
 use crate::editor::action_ui::{PaneCtx, Targets};
-use crate::editor::panes::{action_pane, appearance_pane};
+use crate::editor::gestures::{gesture_bar, gesture_pane, Gesture};
+use crate::editor::panes::appearance_pane;
 use crate::editor::picker::apply_app;
 use crate::editor::theme::Palette;
 use crate::platform::apps;
@@ -15,10 +16,7 @@ const APP_ROW_HEIGHT: f32 = 36.0;
 const APP_BADGE: f32 = 24.0;
 const APP_ROW_HOVER_TINT: f32 = 0.10;
 const INSPECTOR_MARGIN: f32 = 14.0;
-const PREVIEW_KEY: f32 = 72.0;
-// O que a tecla faz vem antes de como ela parece.
-const TAB_NAMES: [&str; 2] = ["Ação", "Aparência"];
-pub(crate) const TAB_ACTION: usize = 0;
+const PREVIEW_KEY: f32 = 64.0;
 const MORE_MENU_WIDTH: f32 = 180.0;
 const LIVE_UNTESTABLE: &str = "Esta tecla só mostra informação; não há o que testar";
 
@@ -230,6 +228,7 @@ impl App {
         self.picker.open = open;
     }
 
+    /// Linha do topo: o número da tecla e, à direita, "Testar" e o menu da tecla.
     fn quick_actions(
         &mut self,
         ui: &mut egui::Ui,
@@ -239,7 +238,11 @@ impl App {
     ) {
         let sel = self.selected;
         ui.horizontal(|ui| {
-            // Ícones à direita (o layout os desenha ao contrário); "Testar" ocupa o resto.
+            let number = RichText::new(tf("Tecla {}", &[&(sel + 1)]))
+                .size(tokens::text::CAPTION)
+                .color(pal.muted);
+            ui.label(number);
+            // À direita, desenhados ao contrário pelo layout.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 // Copiar, colar e limpar num menu com nome e atalho: o limpar (destrutivo) sai de
                 // perto do "Testar", e os ícones soltos deixam de ser adivinhação.
@@ -267,12 +270,10 @@ impl App {
                         self.clear_key(g, sel);
                     }
                 });
-                // Sem o que testar, o botão fica desligado (neutro, sem preenchimento): um
-                // primário apagado ainda pareceria clicável. A dica diz por que está desligado.
-                let kind = widgets::ButtonKind::Primary;
-                let width = ui.available_width();
+                // Sem o que testar, o botão fica desligado, e a dica diz por quê.
+                let kind = widgets::ButtonKind::Ghost;
                 let enabled = untestable.is_none();
-                let test = widgets::button(ui, Some("play"), "Testar", kind, enabled, width, pal);
+                let test = widgets::button(ui, Some("play"), "Testar", kind, enabled, 0.0, pal);
                 let test = test.on_hover_text(match untestable {
                     Some(why) => t(why).to_string(),
                     None => t("Executa a ação agora").to_string(),
@@ -351,20 +352,25 @@ impl App {
     }
 
     /// Atalhos de navegação que valem em todo o editor (WCAG 2.1.1, tudo pelo teclado): Ctrl+F vai à
-    /// busca de ações, Ctrl+, abre as Preferências, F6 volta à tecla selecionada e Ctrl+1/Ctrl+2
-    /// trocam a aba do inspetor.
+    /// busca de ações, Ctrl+, abre as Preferências, F6 volta à tecla selecionada e Ctrl+1 a
+    /// Ctrl+3 trocam o gesto do inspetor (tocar, segurar, dois toques).
     pub(crate) fn global_shortcuts(&mut self, ctx: &egui::Context) {
         if self.recording.is_some() || self.picker.open || self.settings_open {
             return;
         }
         let (ctrl, none) = (egui::Modifiers::CTRL, egui::Modifiers::NONE);
-        let (find, prefs, to_key, action_tab, look_tab) = ctx.input_mut(|i| {
+        let (find, prefs, to_key, gesture) = ctx.input_mut(|i| {
             (
                 i.consume_key(ctrl, egui::Key::F),
                 i.consume_key(ctrl, egui::Key::Comma),
                 i.consume_key(none, egui::Key::F6),
-                i.consume_key(ctrl, egui::Key::Num1),
-                i.consume_key(ctrl, egui::Key::Num2),
+                [
+                    (egui::Key::Num1, Gesture::Tap),
+                    (egui::Key::Num2, Gesture::Hold),
+                    (egui::Key::Num3, Gesture::Double),
+                ]
+                .into_iter()
+                .find_map(|(key, gesture)| i.consume_key(ctrl, key).then_some(gesture)),
             )
         });
         if find {
@@ -378,10 +384,8 @@ impl App {
         if to_key {
             self.focus_key = true;
         }
-        if action_tab {
-            self.tab = TAB_ACTION;
-        } else if look_tab {
-            self.tab = TAB_ACTION + 1;
+        if let Some(gesture) = gesture {
+            self.gesture = gesture;
         }
     }
 
@@ -438,7 +442,8 @@ impl App {
         self.toasts.push(msg, Some("Desfazer"));
     }
 
-    /// Painel do botão selecionado, com as abas Aparência, Ação e Alternar.
+    /// Painel da tecla selecionada, numa coluna só: o nome, o que ela faz em cada gesto e a
+    /// aparência.
     pub(crate) fn inspector(
         &mut self,
         root: &mut egui::Ui,
@@ -463,12 +468,22 @@ impl App {
                 let icon_px = g.icon_px;
                 let profile = g.cfg.active_profile;
                 self.picker.at = (profile, g.cfg.profiles[profile].active_page, sel);
+                // Outra tecla volta ao toque: em "Segurar", ela pareceria não ter ação.
+                let previous = self.inspected.replace(self.picker.at);
+                if previous.is_some_and(|at| at != self.picker.at) {
+                    self.gesture = Gesture::Tap;
+                }
                 let Some(b) = g.cfg.page().buttons.get(sel) else {
                     return;
                 };
-                // Primeiro qual tecla é e o que faz; depois o que dá para fazer com ela.
-                self.key_header(ui, b, sel, icon_px, pal, accent);
-                if let Some(problem) = checks::button_problem(b, &targets) {
+                let problem = checks::button_problem(b, &targets);
+                let untestable = match b.action {
+                    ButtonAction::None => Some(checks::NO_ACTION),
+                    ButtonAction::Clock | ButtonAction::Monitor { .. } => Some(LIVE_UNTESTABLE),
+                    _ => checks::action_problem(&b.action, &targets),
+                };
+                self.key_header(ui, g, sel, icon_px, untestable, (pal, accent));
+                if let Some(problem) = problem {
                     let ink = theme::ensure_contrast(pal.bad, pal.panel, tokens::TEXT_MIN_CONTRAST);
                     let msg = RichText::new(format!("! {}", t(problem)))
                         .size(tokens::text::CAPTION)
@@ -476,18 +491,11 @@ impl App {
                     let shown = ui.label(msg);
                     widgets::live_region(ctx, shown.id);
                 }
-                let untestable = match b.action {
-                    ButtonAction::None => Some(checks::NO_ACTION),
-                    ButtonAction::Clock | ButtonAction::Monitor { .. } => Some(LIVE_UNTESTABLE),
-                    _ => checks::action_problem(&b.action, &targets),
-                };
-                ui.add_space(tokens::space::XS);
-                self.quick_actions(ui, g, untestable, pal);
-                ui.add_space(tokens::space::SM);
+                ui.add_space(tokens::space::MD);
                 let Some(b) = g.cfg.page_mut().buttons.get_mut(sel) else {
                     return;
                 };
-                self.tab_bar(ui, pal);
+                gesture_bar(ui, b, &mut self.gesture, pal, accent);
                 ui.add_space(tokens::space::SM);
                 let cx = PaneCtx {
                     ctx,
@@ -498,20 +506,17 @@ impl App {
                 // O que o painel mudou precisa voltar daqui: descartado, a edição não era gravada
                 // nem entrava no desfazer.
                 let changed = widgets::scroll_area(ui, cx.pal, |ui| {
-                    let mut local_changed = false;
-                    match self.tab {
-                        TAB_ACTION => {
-                            local_changed |= action_pane(
-                                ui,
-                                &cx,
-                                b,
-                                &mut self.recording,
-                                &mut self.picker,
-                                &mut self.open_page,
-                            )
-                        }
-                        _ => local_changed |= appearance_pane(ui, b, cx.pal, cx.accent),
-                    };
+                    let mut local_changed = gesture_pane(
+                        ui,
+                        &cx,
+                        self.gesture,
+                        b,
+                        &mut self.recording,
+                        &mut self.picker,
+                        &mut self.open_page,
+                    );
+                    widgets::divider(ui, pal);
+                    local_changed |= appearance_pane(ui, &cx, b, &mut self.recording);
                     local_changed
                 });
                 if changed {
@@ -529,49 +534,51 @@ impl App {
         );
     }
 
-    /// Miniatura da tecla, número e nome. O que a ação faz fica no campo logo abaixo, não aqui.
+    /// Miniatura, número, "Testar", menu e o nome, que se edita ali mesmo.
     fn key_header(
         &mut self,
         ui: &mut egui::Ui,
-        b: &ButtonConfig,
+        g: &mut runtime::Shared,
         sel: usize,
         icon_px: u32,
-        pal: &Palette,
-        accent: Color32,
+        untestable: Option<&'static str>,
+        (pal, accent): (&Palette, Color32),
     ) {
         let ctx = &ui.ctx().clone();
-        ui.horizontal(|ui| {
+        ui.horizontal_top(|ui| {
             let (rect, _) = ui.allocate_exact_size(vec2(PREVIEW_KEY, PREVIEW_KEY), Sense::hover());
-            let live = crate::obs::shown(b, &self.obs_live.state);
-            let tex = self.key_tex.get(ctx, sel, &live, icon_px);
-            let view = key_view(b, None, tex, false);
-            widgets::paint_key(ui.painter(), rect, &view, false, false, pal, accent);
-            ui.vertical(|ui| {
-                let number = RichText::new(tf("Tecla {}", &[&(sel + 1)]))
-                    .size(tokens::text::CAPTION)
-                    .color(pal.muted);
-                ui.label(number);
-                let title = theme::display_font(tokens::text::TITLE);
-                // Sem nome é ausência, não conteúdo: apagado, para não competir com o que importa.
-                match key_title(b) {
-                    Some(name) => ui.label(RichText::new(name).font(title)),
-                    None => ui.label(RichText::new(t("Sem nome")).font(title).color(pal.muted)),
-                };
-            });
-        });
-    }
-
-    fn tab_bar(&mut self, ui: &mut egui::Ui, pal: &Palette) {
-        // Abas do mesmo tamanho, ocupando a largura do painel (trilho de 3 px de cada lado).
-        // Trilho: 3 px de margem e 1 px de filete de cada lado.
-        let width = (ui.available_width() - 8.0 - 2.0 * (TAB_NAMES.len() - 1) as f32)
-            / TAB_NAMES.len() as f32;
-        widgets::segmented(ui, pal, |ui| {
-            for (i, name) in TAB_NAMES.iter().enumerate() {
-                if widgets::segment(ui, name, self.tab == i, width, pal).clicked() {
-                    self.tab = i;
-                }
+            if let Some(b) = g.cfg.page().buttons.get(sel) {
+                let live = crate::obs::shown(b, &self.obs_live.state);
+                let tex = self.key_tex.get(ctx, sel, &live, icon_px);
+                let view = key_view(b, None, tex, false);
+                widgets::paint_key(ui.painter(), rect, &view, false, false, pal, accent);
+                // Tecla preta em painel preto: sem o filete, o ícone parecia solto.
+                let rim = Stroke::new(1.0_f32, pal.control);
+                let round = CornerRadius::from(tokens::radius::KEY);
+                let inside = egui::StrokeKind::Inside;
+                ui.painter().rect_stroke(rect, round, rim, inside);
             }
+            ui.vertical(|ui| {
+                self.quick_actions(ui, g, untestable, pal);
+                let Some(b) = g.cfg.page_mut().buttons.get_mut(sel) else {
+                    return;
+                };
+                // Sem nome, a dica é o que a tecla faz ("Vol +"), como no resto do editor.
+                let hint = match key_title(b) {
+                    Some(title) if b.appearance.text.trim().is_empty() => title,
+                    _ => t("Nome da tecla").to_string(),
+                };
+                // Um campo por tecla: o desfazer do texto de uma não vaza para a outra.
+                let name = ui
+                    .push_id(("key-name", self.picker.at), |ui| {
+                        widgets::text_area(ui, &mut b.appearance.text, &hint, pal, 1)
+                    })
+                    .inner;
+                widgets::name(&name, "Nome da tecla");
+                if name.on_hover_text(t("Enter quebra a linha")).changed() {
+                    self.touch();
+                }
+            });
         });
     }
 }

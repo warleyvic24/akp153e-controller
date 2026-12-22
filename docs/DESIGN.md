@@ -54,7 +54,8 @@ espaçamento artificial entre letras (só o logotipo "Keyforge" o tem).
 | `section` | rótulo de seção, fonte display 12 px em caixa alta |
 | `hint` | placeholder com cor própria; sem isso o tema o pinta como valor digitado |
 | `paint_key` | tecla do aparelho; selecionada = brilho do destaque + traço de 2,5 px. Vazia em repouso: só o "+" apagado (≥ 3:1 sobre o preto, teste em `theme.rs`); cantos e "+" no destaque ao passar o mouse ou selecionar |
-| botão "Testar" | única ação sólida da tela (cor de destaque + texto preto ou branco por contraste). Sem o que testar fica neutro (fundo de campo, borda, texto apagado), não um destaque esmaecido |
+| topo do inspetor | miniatura com filete, número da tecla, "Testar" (discreto; desligado, a dica diz por quê), menu "⋯" e o nome, editado ali mesmo |
+| `gestures::gesture_bar` | seletor "Tocar / Segurar / 2 toques": embaixo, só a ação do gesto escolhido. Ponto no canto = gesto em uso (na fala, "em uso"). Escolher um tipo liga o gesto, "Nenhuma" o desliga. Outra tecla volta a "Tocar" |
 | ícone de app ou site na tecla | se o contraste médio com o fundo da tecla ficar abaixo de 2:1 (o logo escuro do GitHub na tecla preta), ganha uma placa arredondada clara ou escura (`renderer::plate_for`) |
 | `search_field` | campo de busca com lupa na margem esquerda; a dica é o nome falado |
 | `ui_icon` / `icon` | ícones de interface são Lucide de verdade (`assets/lucide-icons.tsv`), renderizados pelo `resvg` no tamanho exato em pixels físicos, em textura branca tingida na hora (cache por id e tamanho). Nomes curtos antigos (`close`, `undo`, `more`...) são mapeados em `UI_ICONS`; ids `lucide:nome` valem direto. Ícones **de tecla** continuam com `paint_icon` (a traço), fiéis ao que o aparelho desenha |
@@ -64,6 +65,7 @@ espaçamento artificial entre letras (só o logotipo "Keyforge" o tem).
 | `brand_mark` | marca do topo: quadrado no destaque com o teclado Lucide |
 | `fold` | seção recolhível com chevron Lucide (direita/baixo) |
 | grade de ícones (`editor/icon_picker.rs`) | 2000 ícones Lucide com busca (português ou inglês); sem busca, 40 sugestões para live; o ícone atual fica sempre visível na grade |
+| categoria da biblioteca | recolhida até um clique e lembrada em `editor.json`; na primeira vez a primeira se abre sozinha. A busca ignora o recolhimento |
 | linha da biblioteca | sem alça de arrastar em repouso; ao passar o mouse, o selo "+ Tecla N" e o cursor de arrastar |
 
 ## Retorno, orientação e preferências
@@ -86,15 +88,14 @@ espaçamento artificial entre letras (só o logotipo "Keyforge" o tem).
 - **Estado vazio** (`editor/stage.rs::empty_guide`): página sem nenhuma tecla configurada mostra o passo a
   passo em vez de uma dica de uma linha.
 - **Arrastar**: uma ação da bandeja solta numa tecla a aplica; uma tecla solta noutra troca as duas.
-  O cartão "Personalizada" cria um atalho vazio e abre a aba Ação.
+  Aplicar uma ação mostra o gesto "Tocar", que é o que a biblioteca define.
 - **Páginas**: duplo clique renomeia; clique direito abre Renomear, Mover e Excluir.
 - **Preferências** (`editor/settings.rs`): tema, destaque, iniciar com o Windows, brilho do aparelho
   (5 a 100 %, vai ao aparelho pelo `reload` que o salvamento já envia), reconectar, pasta de logs.
 - O chip de conexão abre um menu com Reconectar e a pasta de logs.
 - **Janela estreita** (`editor/layout.rs`): abaixo de biblioteca + inspetor + palco mínimo (984 pt), por
   exemplo numa faixa de um gerenciador lado a lado, a biblioteca sai e o botão "Ações" da barra a abre no
-  lugar do inspetor (escolhida a ação, o inspetor volta). O inspetor encolhe até 260 pt; abaixo de 860 pt a
-  barra esconde o logotipo.
+  lugar do inspetor (escolhida a ação, o inspetor volta). O inspetor encolhe até 260 pt.
 
 ## Ícones de sites
 

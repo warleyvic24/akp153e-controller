@@ -12,7 +12,6 @@ use eframe::egui::{
 };
 
 const STAGE_MARGIN: f32 = 16.0;
-const STAGE_FOOTER_HEIGHT: f32 = 30.0;
 const PAGE_TABS_HEIGHT: f32 = 40.0;
 // Título, três passos de uma linha e os modelos, com margens; medido na tela.
 const GUIDE_HEIGHT: f32 = 210.0;
@@ -20,11 +19,6 @@ const BANNER_HEIGHT: f32 = 60.0;
 const BADGE_STROKE: f32 = 1.0;
 const BEZEL_INSET: f32 = 8.0;
 const SCREEN_RADIUS: f32 = 16.0;
-const LED_SIZE: egui::Vec2 = egui::Vec2::new(34.0, 3.0);
-const LED_TOP: f32 = 9.0;
-const LED_HALO: f32 = 3.0;
-const LED_HALO_RADIUS: f32 = 4.0;
-const LED_RADIUS: f32 = 2.0;
 const GUIDE_ICON: f32 = 18.0;
 const DEVICE_SHADOW_ALPHA: u8 = 90;
 const BEZEL_SHEEN_ALPHA: u8 = 6;
@@ -108,8 +102,8 @@ fn key_tooltip(b: &ButtonConfig, targets: &Targets) -> Option<String> {
     }
 }
 
-/// Corpo do aparelho: moldura, tela, aro interno e o LED de conexão.
-fn paint_device_body(p: &egui::Painter, rect: Rect, pal: &Palette, accent: Color32, on: bool) {
+/// Corpo do aparelho: moldura, tela e aro interno (a conexão está no selo da barra e no aviso).
+fn paint_device_body(p: &egui::Painter, rect: Rect, pal: &Palette) {
     let screen = rect.shrink(BEZEL_INSET);
     let outer = CornerRadius::from(radius::DEVICE);
     let inner = CornerRadius::from(SCREEN_RADIUS);
@@ -152,14 +146,6 @@ fn paint_device_body(p: &egui::Painter, rect: Rect, pal: &Palette, accent: Color
         Stroke::new(1.0_f32, Color32::from_white_alpha(BEZEL_RIM_ALPHA)),
         egui::StrokeKind::Inside,
     );
-    let led = if on { accent } else { pal.bad };
-    let led_rect = Rect::from_center_size(pos2(rect.center().x, rect.top() + LED_TOP), LED_SIZE);
-    p.rect_filled(
-        led_rect.expand(LED_HALO),
-        CornerRadius::from(LED_HALO_RADIUS),
-        led.gamma_multiply(0.25),
-    );
-    p.rect_filled(led_rect, CornerRadius::from(LED_RADIUS), led);
 }
 
 /// Deslize da grade ao trocar de página (vem do lado da página nova) e a escala da tecla apertada.
@@ -206,7 +192,7 @@ impl PageSlide {
 }
 
 /// Atalhos do palco (tecla e o que faz).
-const SHORTCUTS: [(&str, &str); 10] = [
+const SHORTCUTS: [(&str, &str); 11] = [
     ("Del", "limpar"),
     ("Ctrl C", "copiar"),
     ("Ctrl V", "colar"),
@@ -215,6 +201,7 @@ const SHORTCUTS: [(&str, &str); 10] = [
     ("Setas", "andar entre as teclas"),
     ("Alt Setas", "mover a tecla"),
     ("Ctrl F", "buscar ação"),
+    ("Ctrl 1 2 3", "tocar, segurar, 2 toques"),
     ("F6", "voltar às teclas"),
     ("Ctrl ,", "preferências"),
 ];
@@ -237,8 +224,8 @@ pub(crate) fn neighbor(keys: &[Rect], from: usize, dir: egui::Vec2) -> Option<us
         .map(|(i, _)| i)
 }
 
-/// Os atalhos do palco num balão, atrás de um "?" (à vista seriam ruído permanente).
-fn shortcuts_button(ui: &mut Ui, pal: &Palette) {
+/// Os atalhos num balão, atrás do "?" da barra (à vista seriam ruído permanente).
+pub(super) fn shortcuts_button(ui: &mut Ui, pal: &Palette) {
     let resp = widgets::icon_button(
         ui,
         "lucide:circle-question-mark",
@@ -348,12 +335,11 @@ impl App {
         } else {
             0.0
         };
-        let below = space::MD
-            + if page_blank {
-                GUIDE_HEIGHT
-            } else {
-                STAGE_FOOTER_HEIGHT
-            };
+        let below = if page_blank {
+            space::MD + GUIDE_HEIGHT
+        } else {
+            0.0
+        };
         let above = banner + PAGE_TABS_HEIGHT + space::SM;
         let Some(model) = device_view::model_for(&g.cfg.page().model) else {
             return DeviceEvents::default();
@@ -387,15 +373,15 @@ impl App {
         }
         ui.add_space(space::SM);
         let (rect, _) = ui.allocate_exact_size(device, Sense::hover());
-        paint_device_body(ui.painter(), rect, pal, accent, g.connected);
+        paint_device_body(ui.painter(), rect, pal);
         let at = rect.min.to_vec2();
         let keys: Vec<Rect> = layout.keys.iter().map(|k| k.translate(at)).collect();
         let events = self.draw_keys(ui, ctx, g, &keys, key, pal, accent);
         if let Some(side) = layout.strip {
             self.side_strip(ui, g, side.translate(at), pal, accent);
         }
-        ui.add_space(space::MD);
         if page_blank {
+            ui.add_space(space::MD);
             if let Some(i) = empty_guide(ui, pal, accent, rect.width()) {
                 let template = &super::templates::TEMPLATES[i];
                 super::templates::fill(template, g.cfg.page_mut(), &self.presets);
@@ -405,10 +391,6 @@ impl App {
                     None,
                 );
             }
-        } else {
-            ui.allocate_ui(vec2(rect.width(), STAGE_FOOTER_HEIGHT), |ui| {
-                ui.horizontal(|ui| shortcuts_button(ui, pal));
-            });
         }
         events
     }
